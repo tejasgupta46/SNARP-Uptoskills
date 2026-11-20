@@ -1,4 +1,4 @@
-# 🗄️ SNARP — Database Setup Guide
+# 🗄️ SNARP Database Setup Guide
 
 Complete step-by-step guide to install **PostgreSQL**, set up **pgAdmin 4**, create the project database, and connect everything to the SNARP backend.
 
@@ -11,7 +11,7 @@ Complete step-by-step guide to install **PostgreSQL**, set up **pgAdmin 4**, cre
 3. [Install pgAdmin 4](#3-install-pgadmin-4)
 4. [Verify PostgreSQL Installation](#4-verify-postgresql-installation)
 5. [Connect to PostgreSQL via pgAdmin 4](#5-connect-to-postgresql-via-pgadmin-4)
-6. [Create the SNARP Database (Manual — Optional)](#6-create-the-snarp-database-manual--optional)
+6. [Create the SNARP Database (Manual, Optional)](#6-create-the-snarp-database-manual-optional)
 7. [Configure the Backend `.env` File](#7-configure-the-backend-env-file)
 8. [Run the Backend (Auto-Creates DB & Tables)](#8-run-the-backend-auto-creates-db--tables)
 9. [Verify Tables in pgAdmin](#9-verify-tables-in-pgadmin)
@@ -25,7 +25,7 @@ Complete step-by-step guide to install **PostgreSQL**, set up **pgAdmin 4**, cre
 | Requirement    | Details                                              |
 | -------------- | ---------------------------------------------------- |
 | **OS**         | Windows 10/11 (64-bit)                               |
-| **Node.js**    | v22 or later (`node --version` to check)             |
+| **Node.js**    | v22.12 or later (`node --version` to check)             |
 | **Disk Space** | ~500 MB for PostgreSQL + pgAdmin 4                   |
 | **Port**       | `5432` (default PostgreSQL port) must be free         |
 
@@ -33,7 +33,7 @@ Complete step-by-step guide to install **PostgreSQL**, set up **pgAdmin 4**, cre
 
 ## 2. Install PostgreSQL
 
-### Step 1 — Download the Installer
+### Step 1: Download the Installer
 
 1. Go to the official download page:  
    👉 **<https://www.postgresql.org/download/windows/>**
@@ -41,17 +41,17 @@ Complete step-by-step guide to install **PostgreSQL**, set up **pgAdmin 4**, cre
 3. Select the **latest stable version** (e.g. PostgreSQL 16.x) for **Windows x86-64**.
 4. Click **Download** and save the `.exe` file.
 
-### Step 2 — Run the Installer
+### Step 2: Run the Installer
 
 1. Double-click the downloaded `.exe` file to launch the installer.
 2. Click **Next** on the welcome screen.
 
-### Step 3 — Choose Installation Directory
+### Step 3: Choose Installation Directory
 
 - Keep the default path (e.g. `C:\Program Files\PostgreSQL\16`) or change it.
 - Click **Next**.
 
-### Step 4 — Select Components
+### Step 4: Select Components
 
 Make sure **all** of these are checked:
 
@@ -65,28 +65,28 @@ Make sure **all** of these are checked:
 
 Click **Next**.
 
-### Step 5 — Set Data Directory
+### Step 5: Set Data Directory
 
 - Keep the default (e.g. `C:\Program Files\PostgreSQL\16\data`).
 - Click **Next**.
 
-### Step 6 — Set Superuser Password 🔑
+### Step 6: Set Superuser Password 🔑
 
 - Enter a **password** for the default `postgres` superuser.
 - ⚠️ **Remember this password!** You will need it for the `.env` file later.
 - Click **Next**.
 
-### Step 7 — Set Port
+### Step 7: Set Port
 
-- Default port: **`5432`** — keep this unless you have a conflict.
+- Default port: **`5432`**. Keep this unless you have a conflict.
 - Click **Next**.
 
-### Step 8 — Select Locale
+### Step 8: Select Locale
 
 - Keep the default locale.
 - Click **Next**.
 
-### Step 9 — Install
+### Step 9: Install
 
 - Review the summary and click **Next** to begin installation.
 - Wait for the installation to complete (~2-5 minutes).
@@ -149,11 +149,11 @@ psql -U postgres -h localhost -p 5432
 
 ## 5. Connect to PostgreSQL via pgAdmin 4
 
-### Step 1 — Open pgAdmin 4
+### Step 1: Open pgAdmin 4
 
 Launch **pgAdmin 4** from the Start Menu. It opens in your browser.
 
-### Step 2 — Register a New Server
+### Step 2: Register a New Server
 
 1. In the left sidebar, right-click **Servers** → **Register** → **Server…**
 2. Fill in the **General** tab:
@@ -175,7 +175,7 @@ Launch **pgAdmin 4** from the Start Menu. It opens in your browser.
 
 4. Click **Save**.
 
-### Step 3 — Confirm Connection
+### Step 3: Confirm Connection
 
 - In the left sidebar, expand **Servers → SNARP Local → Databases**.
 - You should see the default `postgres` database listed.
@@ -183,12 +183,12 @@ Launch **pgAdmin 4** from the Start Menu. It opens in your browser.
 
 ---
 
-## 6. Create the SNARP Database (Manual — Optional)
+## 6. Create the SNARP Database (Manual, Optional)
 
 > [!IMPORTANT]
 > The backend server **auto-creates** the `snarp` database and all tables on first run (see [Section 8](#8-run-the-backend-auto-creates-db--tables)). This manual step is **only** if you want to create it ahead of time or need to troubleshoot.
 
-### Option A — Via pgAdmin 4
+### Option A: Via pgAdmin 4
 
 1. In the left sidebar, right-click **Databases** → **Create** → **Database…**
 2. Set:
@@ -200,7 +200,7 @@ Launch **pgAdmin 4** from the Start Menu. It opens in your browser.
 
 3. Click **Save**.
 
-### Option B — Via Command Line
+### Option B: Via Command Line
 
 ```powershell
 psql -U postgres -h localhost -p 5432 -c "CREATE DATABASE snarp;"
@@ -219,25 +219,20 @@ backend/.env
 Set the following values:
 
 ```env
-# PostgreSQL Connection
 PGHOST=localhost
 PGPORT=5432
 PGUSER=postgres
 PGPASSWORD=your_actual_password_here
 PGDATABASE=snarp
+PGPOOL_MAX=10
 
-# Server Port
 PORT=5000
 
-# Max PDF upload size in bytes (default 10 MB)
 PAPER_MAX_PDF_BYTES=10485760
-
-# JWT Secret — leave empty on first run, the server auto-generates one
-# JWT_SECRET=
 ```
 
 > [!CAUTION]
-> Replace `your_actual_password_here` with the real PostgreSQL superuser password you set during installation. **Never commit the `.env` file to Git** — it is already in `.gitignore`.
+> Replace `your_actual_password_here` with the real PostgreSQL superuser password you set during installation. **Never commit the `.env` file to Git**. It is already in `.gitignore`.
 
 ### Environment Variables Explained
 
@@ -250,20 +245,22 @@ PAPER_MAX_PDF_BYTES=10485760
 | `PGDATABASE`          | Database name for the SNARP project             | `snarp`     |
 | `PORT`                | Express API server port                         | `5000`      |
 | `PAPER_MAX_PDF_BYTES` | Maximum PDF upload size in bytes                | `10485760`  |
-| `JWT_SECRET`          | Secret key for JWT tokens (auto-generated)      | *(auto)*    |
+| `PGPOOL_MAX`          | Maximum PostgreSQL connections per backend process | `10`      |
+| `JWT_SECRET`          | Required production secret (at least 32 bytes); generated locally if unset | *(auto locally)* |
+| `TRUST_PROXY`         | Trusted proxy hop count or comma-separated proxy IPs/CIDRs | *(unset)* |
 
 ---
 
 ## 8. Run the Backend (Auto-Creates DB & Tables)
 
-### Step 1 — Install Dependencies
+### Step 1: Install Dependencies
 
 ```powershell
 cd backend
 npm install
 ```
 
-### Step 2 — Start the Server
+### Step 2: Start the Server
 
 ```powershell
 npm run dev
@@ -276,12 +273,13 @@ The server's `setupDb()` function automatically:
 1. **Connects** to the default `postgres` database.
 2. **Checks** if a database named `snarp` exists.
 3. **Creates** the `snarp` database if it doesn't exist.
-4. **Creates** all required tables and indexes:
-   - `users` — User accounts with roles (admin, moderator, author, user)
-   - `images` — Post images stored as BYTEA
-   - `posts` — Social-style posts with optional images
-   - `papers` — Research paper submissions with PDF storage
-5. **Generates** a `JWT_SECRET` and appends it to `.env` (if not already set).
+4. **Applies** ordered migrations `001` through `007`, creating and upgrading all feature tables and indexes. Applied versions are recorded in `schema_migrations`.
+   - `users`: User accounts with roles (admin, moderator, author, user)
+   - `auth_sessions`: Active and revoked login sessions
+   - `images`: Post images stored as BYTEA
+   - `posts`: Social-style posts with optional images
+   - `papers`: Research paper submissions with PDF storage
+5. **In local development only**, generates a `JWT_SECRET` and appends it to `.env` if not already set. Production must provide its secret through environment configuration or a secret manager.
 
 Expected console output:
 ```
@@ -310,10 +308,13 @@ After the backend has run at least once:
 
    | Table      | Description                           |
    | ---------- | ------------------------------------- |
-   | `users`    | Registered user accounts              |
-   | `images`   | Post image binary data                |
-   | `posts`    | Social feed posts                     |
-   | `papers`   | Research paper submissions            |
+   | `users`, `user_profiles`, `auth_sessions` | Accounts and profiles |
+   | `images`, `posts`, `likes`, `comments`, `reports` | Feed content and interactions |
+   | `papers`, `paper_reviews`, `audit_logs` | Research and moderation history |
+   | `communities`, `community_members`, `community_posts` | Community discussions |
+   | `conversations`, `conversation_members`, `messages`, `notifications` | Messaging and alerts |
+   | `events`, `event_registrations` | Events and registrations |
+   | `schema_migrations` | Applied migrations |
 
 4. Right-click any table → **View/Edit Data** → **All Rows** to inspect its contents.
 
@@ -327,7 +328,7 @@ After the backend has run at least once:
    FROM information_schema.tables
    WHERE table_schema = 'public';
    ```
-4. You should see: `users`, `images`, `posts`, `papers`.
+4. You should see the current feature tables for accounts, feed interactions, papers and reviews, communities, messaging, notifications, events, and `schema_migrations`.
 
 ---
 
@@ -342,9 +343,24 @@ CREATE TABLE users (
   password_hash TEXT NOT NULL,
   role          VARCHAR(20) NOT NULL DEFAULT 'user'
                 CHECK (role IN ('admin', 'moderator', 'author', 'user')),
+  research_interests TEXT[] NOT NULL DEFAULT '{}',
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ```
+
+Existing databases receive the `research_interests` column and the nullable `papers.publication_date` column automatically at backend startup. Existing users keep an empty interests list and existing papers keep a null publication date. No existing profile or paper data is removed.
+### `auth_sessions`
+```sql
+CREATE TABLE auth_sessions (
+  id         UUID PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ
+);
+```
+
+The next migration creates `user_profiles`, `likes`, `comments`, and `reports`, and adds `updated_at` to `posts`. These social tables reference their owner and post with cascading foreign keys; likes and reports have per-user uniqueness constraints.
 
 ### `images`
 ```sql
@@ -366,8 +382,6 @@ CREATE TABLE posts (
   image_id   UUID REFERENCES images(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
--- Constraint: body ≤ 5000 chars, and at least body or image must be present
--- Index on created_at DESC for feed ordering
 ```
 
 ### `papers`
@@ -379,6 +393,7 @@ CREATE TABLE papers (
   abstract           TEXT NOT NULL,
   doi                VARCHAR(255),
   domain             VARCHAR(120) NOT NULL,
+  publication_date   DATE,
   tags               TEXT[] NOT NULL DEFAULT '{}',
   authors            JSONB NOT NULL,
   pdf_data           BYTEA NOT NULL,
@@ -396,7 +411,6 @@ CREATE TABLE papers (
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (user_id, idempotency_key)
 );
--- Index on (status, created_at DESC) for moderation queue
 ```
 
 ---
@@ -462,7 +476,7 @@ Then kill the conflicting process or change `PGPORT` in `.env` to another port (
 
 **Cause:** You manually created the database before running the server.
 
-**Fix:** This is harmless — the server's `setupDb()` skips creation if the DB already exists.
+**Fix:** This is harmless. The server's `setupDb()` skips creation if the DB already exists.
 
 ---
 
@@ -484,7 +498,7 @@ Then kill the conflicting process or change `PGPORT` in `.env` to another port (
 - [ ] `backend/.env` file configured with correct `PGPASSWORD`
 - [ ] `npm install` completed in the `backend/` folder
 - [ ] `npm run dev` runs without errors
-- [ ] Tables (`users`, `images`, `posts`, `papers`) visible in pgAdmin
+- [ ] Current tables, including communities, messaging, notifications, events, and `schema_migrations`, visible in pgAdmin
 - [ ] API accessible at `http://localhost:5000`
 
 ---
