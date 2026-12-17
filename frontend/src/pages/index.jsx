@@ -1,30 +1,39 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link, NavLink, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   Users, MapPin, Clock, FilePdf, Copy, Check, PaperPlaneRight, UploadSimple,
-  Heart, ChatCircle, SealCheck, CaretDown, Plus, X, Bell, Sun, Moon, Desktop, Trash, UserPlus, BookmarkSimple, DeviceMobile, SignOut,
+  ChatCircle, SealCheck, CaretDown, Plus, X, Bell, Trash, UserPlus, BookmarkSimple,
   MagicWand, CheckCircle, Circle, Warning, MagnifyingGlass, ArrowRight, ArrowLeft, BookOpenText, PenNib,
   Buildings, CalendarBlank, LinkSimple, PencilSimple, UserCircle, Palette, IdentificationCard, LockKey, ShareNetwork, EyeSlash, ArrowCounterClockwise, Question,
-  ChartBar, ChatCenteredDots, ShareFat,
+  Crown, UsersThree, ShieldCheck, BellSlash, DownloadSimple, UserCheck,
+  Hash, SquaresFour, SortAscending, Flag, Checks, GearSix,
 } from '@phosphor-icons/react'
-import { useTheme } from '../theme'
 import { Avatar, PageHeader } from '../components/ui'
 import PostCard, { PostActions } from '../components/PostCard'
 import { StoryViewer } from '../components/Stories'
 import { BACKGROUNDS } from '../components/story-kit'
 import { ProfileHighlights } from '../components/StoryExtras'
-import { ROLE_LABEL, timeAgo } from '../format'
+import { ROLE_LABEL, hueFor, messagePreview, sharedReelId, shortText, timeAgo } from '../format'
 import { apa, bibtex } from '../cite'
 import { FAQ } from '../content'
 import { api, apiBlob } from '../api'
+import { askConfirm } from '../components/confirm'
 import { recordView } from '../views'
 import useChat from '../useChat'
-import PasswordMeter from '../components/PasswordMeter'
+import PaperChatThread, { AiMark } from './ChatPage'
+import { DisplaySection, PasswordSection, SessionsSection, ThemeSection } from '../components/AccountSettings'
+import MyReports from '../components/MyReports'
+import NotificationItem from '../components/NotificationItem'
+import { NOTIFICATION_FILTERS, markNotificationRead, notificationDay } from '../notifications'
 import { Stars, StatusTag } from './review'
-import { passwordProblem } from '../password'
 import PdfAttachment from '../components/PdfAttachment'
+import ReportPaper from '../components/ReportPaper'
 import { PdfReader } from '../components/Overlay'
 import { QueryTopics, Recommendations, RelatedPapers, SuggestBox } from '../components/Discover'
+import { useLoginGate } from '../login-gate'
+import ReelShareCard from '../components/ReelShareCard'
+import CloseFriendsModal from '../components/stories/CloseFriendsModal'
+import { Linkify } from '../components/RichText'
 
 function parseDate(value) {
   if (!value) return null
@@ -91,28 +100,61 @@ function CommunityTabs() {
 
 function CommunityCard({ community, hidden, onMembership, onShare, onHide, onRestore }) {
   const owner = community.membership_role === 'owner'
+  const lines = (community.description ?? '').split('\n').filter(Boolean).slice(0, 5)
+  const members = community.members ?? []
+  const extra = Math.max(0, community.member_count - members.length)
+  const posts = community.post_count ?? 0
+  const RoleIcon = owner ? Crown : community.joined ? CheckCircle : UsersThree
   return (
-    <article className={`panel community-card ${hidden ? 'community-hidden' : ''}`}>
-      <span className="community-mark" aria-hidden="true">{community.name.trim()[0]?.toUpperCase()}</span>
-      <div className="community-card-body">
-        <h3><Link to={`/communities/${community.id}`} title={community.name}>{community.name}</Link></h3>
-        <p className="community-card-meta">
-          <span><Users size={13} /> {community.member_count}</span>
-          <span className="community-card-topic">{community.category}</span>
-          {owner && <span className="community-card-owner">Owner</span>}
-        </p>
-        {community.description && <p className="community-card-desc" title={community.description}>{community.description}</p>}
+    <article className={`docs-card community-card ${hidden ? 'community-hidden' : ''}`} style={{ '--doc-hue': hueFor(community.id) }}>
+      <div className="docs-card-media">
+        <Link to={`/communities/${community.id}`} className="docs-card-stage" tabIndex={-1} aria-hidden="true">
+          <span className="docs-sheet">
+            <span className="community-sheet-head">
+              <span className="community-mark">{community.name.trim()[0]?.toUpperCase()}</span>
+              <strong className="docs-sheet-title">{community.name}</strong>
+            </span>
+            {lines.length
+              ? lines.map((line, index) => <span key={index}>{line}</span>)
+              : <span className="docs-sheet-blank"><i /><i /><i /></span>}
+          </span>
+        </Link>
+        <div className="docs-card-overlay">
+          <span className="docs-card-pill"><RoleIcon size={13} weight="bold" /> {owner ? 'Owner' : community.joined ? 'Member' : 'Open to join'}</span>
+          <span className="docs-card-tools">
+            <button type="button" className="docs-glass" onClick={() => onShare(community)} aria-label={`Share ${community.name}`} title="Share">
+              <ShareNetwork size={16} weight="bold" />
+            </button>
+            {hidden
+              ? <button type="button" className="docs-glass" onClick={() => onRestore(community)} aria-label={`Show ${community.name} again`} title="Show again"><ArrowCounterClockwise size={16} weight="bold" /></button>
+              : !owner && <button type="button" className="docs-glass" onClick={() => onHide(community)} aria-label={`Remove ${community.name} from this device`} title="Remove from this device"><EyeSlash size={16} weight="bold" /></button>}
+          </span>
+        </div>
       </div>
-      <div className="community-card-side">
-        {hidden
-          ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => onRestore(community)}><ArrowCounterClockwise size={14} /> Show</button>
-          : !owner && <button type="button" className={`btn btn-sm ${community.joined ? 'btn-ghost' : 'btn-primary'}`} onClick={() => onMembership(community)}>{community.joined ? 'Leave' : 'Join'}</button>}
-        <span className="community-card-icons">
-          <button type="button" className="icon-btn community-icon" onClick={() => onShare(community)} aria-label={`Share ${community.name}`} title="Share"><ShareNetwork size={16} /></button>
-          {!hidden && !owner && (
-            <button type="button" className="icon-btn community-icon" onClick={() => onHide(community)} aria-label={`Remove ${community.name} from this device`} title="Remove from this device"><EyeSlash size={16} /></button>
-          )}
-        </span>
+
+      <div className="docs-card-body">
+        <div className="docs-card-head">
+          <div className="docs-card-heading">
+            <h2><Link to={`/communities/${community.id}`} className="docs-card-link" title={community.name}>{community.name}</Link></h2>
+            <p className="docs-card-sub">
+              <span>{posts ? `${posts} discussion${posts === 1 ? '' : 's'}` : 'No discussions yet'}</span>
+              {community.category && <span className="docs-card-status community-topic" title={community.category}>{community.category}</span>}
+            </p>
+          </div>
+          <p className="docs-card-count"><strong>{community.member_count}</strong> member{community.member_count === 1 ? '' : 's'}</p>
+        </div>
+        <div className="docs-card-foot">
+          <span className="docs-avatars">
+            {members.map((person) => <Avatar key={person.id} name={person.name} src={person.avatar_url} size="sm" />)}
+            {extra > 0 && <span className="docs-avatars-more">+{extra > 99 ? 99 : extra}</span>}
+          </span>
+          <span className="docs-people-label" title={`Created by ${community.creator_name}`}>By {community.creator_name}</span>
+          {owner || hidden
+            ? <Link to={`/communities/${community.id}`} className="btn btn-primary docs-card-open" tabIndex={-1}><ArrowRight size={14} weight="bold" /> Open</Link>
+            : <button type="button" className={`btn docs-card-open ${community.joined ? 'btn-ghost' : 'btn-primary'}`} onClick={() => onMembership(community)}>
+              {community.joined ? 'Leave' : <><Plus size={14} weight="bold" /> Join</>}
+            </button>}
+        </div>
       </div>
     </article>
   )
@@ -142,7 +184,7 @@ export function Communities() {
   const loading = result.key !== requestKey
   const error = actionError || (result.key === requestKey ? result.error : '')
   const membership = async (community) => {
-    if (community.joined && !window.confirm(`Leave ${community.name}? You can join again at any time.`)) return
+    if (community.joined && !(await askConfirm({ title: `Leave ${community.name}?`, message: 'You can join again at any time.', confirmText: 'Leave' }))) return
     try {
       await api(`/communities/${community.id}/membership`, { method: 'PUT', body: { joined: !community.joined } })
       setActionError('')
@@ -182,21 +224,27 @@ export function Communities() {
       <PageHeader title="Communities" sub="Join research groups, share them with others and keep your list tidy.">
         {!creating && <button className="btn btn-primary" onClick={() => setCreating(true)}><Plus size={16} /> New community</button>}
       </PageHeader>
-      <CommunityTabs />
+      <div className="community-toolbar">
+        <CommunityTabs />
+        <div className="field community-search" role="search">
+          <label htmlFor="community-search" className="sr-only">Search communities</label>
+          <MagnifyingGlass size={17} className="paper-search-icon" aria-hidden="true" />
+          <input id="community-search" type="search" maxLength={120} value={query} onChange={(e) => { setQuery(e.target.value); setCommunityPage(1) }} placeholder="Search communities by name, topic or description" />
+        </div>
+      </div>
       {error && <p className="alert" role="alert">{error}</p>}
       {flash && <p className="notice" role="status">{flash}</p>}
       {creating && <form className="panel form-panel community-create" onSubmit={create}><h2>New community</h2><div className="form-row">
         <div className="field"><label htmlFor="community-name">Name</label><input id="community-name" maxLength={100} required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
         <div className="field"><label htmlFor="community-category">Research topic</label><input id="community-category" maxLength={120} required value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} placeholder="Computer science, education…" /></div>
       </div><div className="field"><label htmlFor="community-description">Description</label><textarea id="community-description" maxLength={2000} rows={2} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></div><div className="form-actions"><button className="btn btn-primary" disabled={saving}>{saving ? 'Creating…' : 'Create community'}</button><button type="button" className="btn btn-ghost" onClick={() => setCreating(false)}>Cancel</button></div></form>}
-      <div className="field community-search"><label htmlFor="community-search" className="sr-only">Search communities</label><input id="community-search" maxLength={120} value={query} onChange={(e) => { setQuery(e.target.value); setCommunityPage(1) }} placeholder="Search communities" /></div>
       {!loading && (hiddenHere > 0 || showHidden) && (
         <p className="muted-sm community-hidden-note">
           {showHidden ? 'Communities you removed from this device.' : `${hiddenHere} removed from this device.`}
           <button type="button" className="link-btn" onClick={() => setShowHidden(!showHidden)}>{showHidden ? 'Back to my list' : 'Show them'}</button>
         </p>
       )}
-      {loading ? <p className="muted-sm">Loading communities…</p> : visible.length ? <div className="card-grid community-grid">{visible.map((community) => <CommunityCard key={community.id} community={community} hidden={isHidden(community)} onMembership={membership} onShare={share} onHide={hide} onRestore={restore} />)}</div> : <div className="panel empty"><h3>{showHidden ? 'Nothing removed on this device' : query ? 'No communities match your search' : 'No communities yet'}</h3></div>}
+      {loading ? <p className="muted-sm">Loading communities…</p> : visible.length ? <div className="docs-grid community-grid">{visible.map((community) => <CommunityCard key={community.id} community={community} hidden={isHidden(community)} onMembership={membership} onShare={share} onHide={hide} onRestore={restore} />)}</div> : <div className="panel empty"><h3>{showHidden ? 'Nothing removed on this device' : query ? 'No communities match your search' : 'No communities yet'}</h3></div>}
       {!loading && (communityPage > 1 || result.hasMore) && <div className="paper-pagination"><button className="btn btn-ghost" onClick={() => setCommunityPage((value) => Math.max(1, value - 1))} disabled={communityPage <= 1}>Previous</button><span className="muted-sm">Page {communityPage}</span><button className="btn btn-ghost" onClick={() => setCommunityPage((value) => value + 1)} disabled={!result.hasMore}>Next</button></div>}
     </div>
   )
@@ -234,7 +282,7 @@ export function CommunityDetail({ user }) {
     return () => { active = false }
   }, [id, page])
   const join = async () => {
-    if (community.membership_role && !window.confirm(`Leave ${community.name}? You can join again at any time.`)) return
+    if (community.membership_role && !(await askConfirm({ title: `Leave ${community.name}?`, message: 'You can join again at any time.', confirmText: 'Leave' }))) return
     try {
       await api(`/communities/${id}/membership`, { method: 'PUT', body: { joined: !community.membership_role } })
       await load()
@@ -245,7 +293,7 @@ export function CommunityDetail({ user }) {
     if (message) setFlash(message)
   }
   const disband = async () => {
-    if (!window.confirm(`Disband ${community.name}? This deletes the community, its discussions and its member list for everyone. It cannot be undone.`)) return
+    if (!(await askConfirm({ title: `Disband ${community.name}?`, message: 'This deletes the community, its discussions and its member list for everyone. It cannot be undone.', confirmText: 'Disband' }))) return
     try {
       await api(`/communities/${id}`, { method: 'DELETE' })
       navigate('/communities', { replace: true })
@@ -324,18 +372,17 @@ function PapersTabs() {
   return (
     <nav className="papers-tabs" aria-label="Papers">
       <NavLink to="/articles" end>All papers</NavLink>
-      <NavLink to="/saved">Saved</NavLink>
       <NavLink to="/my-submissions">My papers</NavLink>
     </nav>
   )
 }
 
-export function Articles() {
+export function Articles({ user = null }) {
   const [urlParams] = useSearchParams()
-  return <ArticlesPage key={urlParams.toString()} urlParams={urlParams} />
+  return <ArticlesPage key={urlParams.toString()} urlParams={urlParams} user={user} />
 }
 
-function ArticlesPage({ urlParams }) {
+function ArticlesPage({ urlParams, user }) {
   const [categories, setCategories] = useState([])
   const [filters, setFilters] = useState(() => ({ q: urlParams.get('q') ?? '', author: '', domain: urlParams.get('domain') ?? '', tag: urlParams.get('tag') ?? '', sort: 'newest' }))
   const [applied, setApplied] = useState(filters)
@@ -369,26 +416,66 @@ function ArticlesPage({ urlParams }) {
     setPage(1)
     setApplied(filters)
   }
+  const applyNow = (field, value) => {
+    const next = { ...filters, [field]: value }
+    setFilters(next)
+    setApplied(next)
+    setPage(1)
+  }
+  const navigate = useNavigate()
+  const clearFilters = () => {
+    const cleared = { q: '', author: '', domain: '', tag: '', sort: filters.sort }
+    setFilters(cleared)
+    setApplied(cleared)
+    setPage(1)
+    if (urlParams.toString()) navigate('/articles', { replace: true })
+  }
 
   return (
     <div className="page papers-page">
       <PageHeader title="Papers" sub="Browse published research, keep a reading list and follow your own submissions." />
-      <PapersTabs />
-      <form className="paper-search-form" onSubmit={apply}>
+      {user && <PapersTabs />}
+      <form className="paper-search-form" onSubmit={apply} role="search">
         <div className="paper-search-bar">
-          <div className="field"><label htmlFor="paper-query" className="sr-only">Search papers</label><SuggestBox id="paper-query" showPeople={false} value={filters.q} onChange={(value) => update('q', value)} onSubmit={() => { setPage(1); setApplied(filters) }} placeholder="Search by title, abstract, DOI or keyword" inputProps={{ maxLength: 200 }} /></div>
-          <button className="btn btn-primary" type="submit">Search</button>
-        </div>
-        <div className="paper-filters">
-          <div className="field"><label htmlFor="paper-author">Author</label><input id="paper-author" maxLength={120} value={filters.author} onChange={(event) => update('author', event.target.value)} placeholder="Any" /></div>
-          <div className="field"><label htmlFor="paper-tag">Tag</label><input id="paper-tag" maxLength={40} value={filters.tag} onChange={(event) => update('tag', event.target.value)} placeholder="Any" /></div>
-          <div className="field"><label htmlFor="paper-domain">Category</label><select id="paper-domain" value={filters.domain} onChange={(event) => update('domain', event.target.value)}><option value="">All</option>{categories.map((domain) => <option key={domain} value={domain}>{domain}</option>)}</select></div>
-          <div className="field"><label htmlFor="paper-sort">Sort</label><select id="paper-sort" value={filters.sort} onChange={(event) => update('sort', event.target.value)}><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="title_asc">Title A-Z</option><option value="title_desc">Title Z-A</option></select></div>
+          <div className="field paper-search-query">
+            <label htmlFor="paper-query" className="sr-only">Search papers</label>
+            <MagnifyingGlass size={17} className="paper-search-icon" aria-hidden="true" />
+            <SuggestBox id="paper-query" showPeople={false} value={filters.q} onChange={(value) => update('q', value)} onSubmit={() => { setPage(1); setApplied(filters) }} placeholder="Title, abstract, DOI or keyword" inputProps={{ maxLength: 200 }} />
+          </div>
+          <div className="field paper-search-filter">
+            <label htmlFor="paper-author" className="sr-only">Author</label>
+            <UserCircle size={16} className="paper-search-icon" aria-hidden="true" />
+            <input id="paper-author" maxLength={120} value={filters.author} onChange={(event) => update('author', event.target.value)} placeholder="Author" />
+          </div>
+          <div className="field paper-search-filter">
+            <label htmlFor="paper-tag" className="sr-only">Tag</label>
+            <Hash size={16} className="paper-search-icon" aria-hidden="true" />
+            <input id="paper-tag" maxLength={40} value={filters.tag} onChange={(event) => update('tag', event.target.value)} placeholder="Tag" />
+          </div>
+          <div className="field paper-search-filter">
+            <label htmlFor="paper-domain" className="sr-only">Category</label>
+            <SquaresFour size={16} className="paper-search-icon" aria-hidden="true" />
+            <select id="paper-domain" value={filters.domain} onChange={(event) => applyNow('domain', event.target.value)}>
+              <option value="">All categories</option>
+              {categories.map((domain) => <option key={domain} value={domain}>{domain}</option>)}
+            </select>
+          </div>
+          <div className="field paper-search-filter">
+            <label htmlFor="paper-sort" className="sr-only">Sort</label>
+            <SortAscending size={16} className="paper-search-icon" aria-hidden="true" />
+            <select id="paper-sort" value={filters.sort} onChange={(event) => applyNow('sort', event.target.value)}>
+              <option value="newest">Newest</option>
+              <option value="oldest">Oldest</option>
+              <option value="title_asc">Title A-Z</option>
+              <option value="title_desc">Title Z-A</option>
+            </select>
+          </div>
+          <button className="btn btn-primary paper-search-go" type="submit"><MagnifyingGlass size={16} weight="bold" /> <span>Search</span></button>
         </div>
         {categoryError && <p className="field-error" role="status">Categories could not be loaded.</p>}
       </form>
-      {!filtered && page === 1 && <Recommendations />}
-      {filtered && <p className="muted-sm filter-note">Showing {[applied.domain && `category "${applied.domain}"`, applied.tag && `tag "${applied.tag}"`, applied.q && `"${applied.q}"`, applied.author && `author "${applied.author}"`].filter(Boolean).join(', ')}. <Link to="/articles">Clear filters</Link></p>}
+      {user && !filtered && page === 1 && <Recommendations />}
+      {filtered && <p className="muted-sm filter-note">Showing {[applied.domain && `category "${shortText(applied.domain)}"`, applied.tag && `tag "${shortText(applied.tag)}"`, applied.q && `"${shortText(applied.q)}"`, applied.author && `author "${shortText(applied.author)}"`].filter(Boolean).join(', ')}. <button type="button" className="link-btn" onClick={clearFilters}>Clear filters</button></p>}
       {filtered && <QueryTopics query={applied.q || applied.tag || applied.domain} />}
       {!filtered && page === 1 && <h2 className="section-title">All papers</h2>}
       {error && <p className="alert" role="alert">{error}</p>}
@@ -448,15 +535,17 @@ function PublishedPaperCard({ paper, onRemove }) {
   </article>
 }
 
-function AskAboutPaper({ paperId }) {
+function AskAboutPaper({ paperId, isGuest }) {
   const navigate = useNavigate()
   const { openPaperChat } = useChat()
+  const askToLogin = useLoginGate()
   const [state, setState] = useState({ busy: false, error: '' })
   const ask = async () => {
+    if (isGuest) return askToLogin?.('ask')
     setState({ busy: true, error: '' })
     try {
       await openPaperChat(paperId)
-      navigate('/chat')
+      navigate('/messages?chat=ai')
     } catch (error) {
       setState({ busy: false, error: error.message })
     }
@@ -488,6 +577,7 @@ export function PaperDetail({ user, onLogout }) {
   if (result.id === id && result.error) return <div className="page"><p className="alert" role="alert">{result.error}</p><Link to="/articles">Back to papers</Link></div>
   if (!paper) return <div className="page"><div className="panel empty" aria-busy="true">Loading paper…</div></div>
   const authors = (paper.authors ?? []).map((author) => typeof author === 'string' ? author : [author.name, author.affiliation].filter(Boolean).join(' · '))
+  const mine = Boolean(user) && (String(paper.user_id) === String(user.id) || (paper.authors ?? []).some((author) => author?.user_id != null && String(author.user_id) === String(user.id)))
   return <div className="page">
     <PageHeader title={paper.title} sub={`${paper.domain} · Published ${formatDate(paper.publication_date ?? paper.published_at ?? paper.reviewed_at ?? paper.created_at)}`} />
     <article className="panel paper-detail">
@@ -501,39 +591,14 @@ export function PaperDetail({ user, onLogout }) {
       {paper.tags?.length > 0 && <><h2>Keywords</h2><div className="tag-row">{paper.tags.map((tag) => <span key={tag} className="tag">{tag}</span>)}</div></>}
       <h2>Full paper</h2>
       <PdfAttachment paperId={paper.id} filename={paper.pdf_filename} size={paper.pdf_size} title={paper.title} />
-      <div className="article-actions"><AskAboutPaper paperId={paper.id} /><Link className="btn btn-ghost btn-sm" to="/articles">Back to papers</Link></div>
+      <div className="article-actions"><AskAboutPaper paperId={paper.id} isGuest={!user} /><Link className="btn btn-ghost btn-sm" to="/articles">Back to papers</Link>{user && !mine && <ReportPaper paperId={paper.id} />}</div>
     </article>
     <section className="panel paper-discussion" aria-label="Discussion">
       <h2>Discussion</h2>
-      <PostActions post={paper} kind="paper" viewerId={user.id} canModerate={['admin', 'moderator'].includes(user.role)} onLogout={onLogout}
+      <PostActions post={paper} kind="paper" viewerId={user?.id ?? null} canModerate={Boolean(user && ['admin', 'moderator'].includes(user.role))} onLogout={onLogout}
         onUpdate={(updated) => setResult((current) => ({ ...current, paper: { ...current.paper, ...updated } }))} />
     </section>
     <RelatedPapers paperId={paper.id} />
-  </div>
-}
-
-export function SavedPapers() {
-  const [state, setState] = useState({ loading: true, papers: [], error: '' })
-  useEffect(() => {
-    let active = true
-    api('/papers/saved')
-      .then((papers) => { if (active) setState({ loading: false, papers, error: '' }) })
-      .catch((err) => { if (active) setState({ loading: false, papers: [], error: err.message }) })
-    return () => { active = false }
-  }, [])
-  const unsave = async (paper) => {
-    try {
-      await api(`/papers/${paper.id}/save`, { method: 'PUT', body: { saved: false } })
-      setState((current) => ({ ...current, papers: current.papers.filter((item) => item.id !== paper.id) }))
-    } catch (err) { setState((current) => ({ ...current, error: err.message })) }
-  }
-  return <div className="page papers-page">
-    <PageHeader title="Papers" sub="Your reading list. Save papers from the feed or a paper's page." />
-    <PapersTabs />
-    {state.error && <p className="alert" role="alert">{state.error}</p>}
-    {state.loading ? <p className="muted-sm">Loading saved papers…</p> : state.papers.length === 0
-      ? <div className="panel empty"><h3>No saved papers</h3><p>Press Save on any research paper to keep it here.</p><Link className="btn btn-ghost btn-sm" to="/articles">Browse all papers</Link></div>
-      : <div className="paper-grid">{state.papers.map((paper) => <PublishedPaperCard key={paper.id} paper={paper} onRemove={unsave} />)}</div>}
   </div>
 }
 
@@ -658,7 +723,7 @@ export function EventDetail({ user }) {
     finally { setSaving(false) }
   }
   const cancel = async () => {
-    if (!window.confirm(`Cancel “${event.title}”? Registrations will remain recorded.`)) return
+    if (!(await askConfirm({ title: `Cancel “${event.title}”?`, message: 'Registrations will remain recorded.', confirmText: 'Cancel event', cancelText: 'Keep event' }))) return
     try { await api(`/events/${id}/cancel`, { method: 'PATCH' }); await load() }
     catch (err) { setError(err.message) }
   }
@@ -675,10 +740,17 @@ export function EventDetail({ user }) {
   </div>
 }
 
+// Messages: chats with people, plus "Paper chat" (the AI research assistant) pinned at the top of the list.
+// /messages?chat=ai opens Paper chat.
 export function Messages({ user }) {
   const [convos, setConvos] = useState([])
-  const [searchParams] = useSearchParams()
-  const [activeId, setActiveId] = useState(searchParams.get('conversation') ?? '')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const activeId = searchParams.get('conversation') ?? ''
+  const aiOpen = searchParams.get('chat') === 'ai'
+  const inThread = Boolean(activeId) || aiOpen
+  const { sessions: aiSessions } = useChat()
   const [messages, setMessages] = useState([])
   const [draft, setDraft] = useState('')
   const [query, setQuery] = useState('')
@@ -734,7 +806,16 @@ export function Messages({ user }) {
     const interval = setInterval(fetchMessages, 5000)
     return () => { activeRequest = false; clearInterval(interval) }
   }, [activeId])
-  const open = (id) => { setActiveId(id); setError('') }
+  const go = (next) => {
+    setError('')
+    setSearchParams(next, inThread ? { replace: true, state: location.state } : { state: { fromList: true } })
+  }
+  const open = (id) => go({ conversation: String(id) })
+  const openAi = () => go({ chat: 'ai' })
+  const back = () => {
+    if (location.state?.fromList) navigate(-1)
+    else setSearchParams({}, { replace: true })
+  }
   const startConversation = async (person) => {
     try {
       const result = await api('/messages/conversations', { method: 'POST', body: { userId: person.id } })
@@ -753,11 +834,20 @@ export function Messages({ user }) {
   }
 
   return (
-    <div className="page page-wide">
-      <PageHeader title="Messages" />
+    <div className={`page page-wide messages-page ${inThread ? 'in-thread' : ''}`}>
+      <PageHeader title="Messages" sub="Chat with other researchers, or ask Paper chat (AI) about any paper." />
       {error && <p className="alert" role="alert">{error}</p>}
-      <div className="panel inbox">
+      <div className={`panel inbox ${inThread ? 'is-thread' : 'is-list'}`}>
         <aside className="inbox-sidebar"><div className="inbox-compose"><label htmlFor="message-user-search" className="sr-only">New message</label><input id="message-user-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="New message: search people" />{matchingUsers.length > 0 && <ul className="message-user-results">{matchingUsers.map((person) => <li key={person.id}><button onClick={() => startConversation(person)}><Avatar name={person.name} src={person.avatar_url} size="sm" /><span>{person.name}<small>{person.institution || person.department || person.role}</small></span></button></li>)}</ul>}</div>
+        <div className="inbox-ai">
+          <button className={`inbox-item ${aiOpen ? 'active' : ''}`} onClick={openAi} aria-current={aiOpen ? 'true' : undefined}>
+            <AiMark size={40} />
+            <span className="inbox-text">
+              <strong>Paper chat <span className="pchat-ai-tag">AI</span></strong>
+              <small>{aiSessions[0]?.title ? `Last chat: ${aiSessions[0].title}` : 'Ask the AI about any paper'}</small>
+            </span>
+          </button>
+        </div>
         <ul className="inbox-list">
           {convos.map((c) => (
             <li key={c.id}>
@@ -765,99 +855,129 @@ export function Messages({ user }) {
                 <Avatar name={c.name} src={c.avatar_url} />
                 <span className="inbox-text">
                   <strong>{c.name}</strong>
-                  <small>{c.last_message || 'Start a conversation'}</small>
+                  <small>{c.last_message ? messagePreview(c.last_message) : 'Start a conversation'}</small>
                 </span>
                 {c.unread_count > 0 && <span className="nav-badge">{c.unread_count}</span>}
               </button>
             </li>
           ))}
         </ul>{loading && <p className="muted-sm">Loading conversations…</p>}{!loading && convos.length === 0 && <p className="muted-sm inbox-empty">No conversations yet.</p>}</aside>
-        <section className="thread">
-          {active ? <><header className="thread-head"><Avatar name={active.name} src={active.avatar_url} size="sm" /><strong>{active.name}</strong></header>
+        {aiOpen ? <PaperChatThread onBack={back} /> : <section className="thread">
+          {active ? <><header className="thread-head">
+            <button type="button" className="icon-btn thread-back" onClick={back} aria-label="Back to all messages" title="Back"><ArrowLeft size={20} /></button>
+            <Link className="thread-person" to={`/users/${active.other_user_id}`}>
+              <Avatar name={active.name} src={active.avatar_url} size="sm" /><strong>{active.name}</strong>
+            </Link>
+          </header>
           <div className="thread-body" ref={threadRef}>
-            {messages.map((message) => (
-              <div key={message.id} className={`bubble ${String(message.sender_id) === String(user.id) ? 'mine' : ''}`}>
-                <p>{message.body}</p>
-                <time>{new Date(message.created_at).toLocaleString()}</time>
-              </div>
-            ))}
+            {messages.map((message) => {
+              const reelId = sharedReelId(message.body)
+              return (
+                <div key={message.id} className={`bubble ${String(message.sender_id) === String(user.id) ? 'mine' : ''} ${reelId ? 'bubble-reel' : ''}`}>
+                  {reelId ? <ReelShareCard id={reelId} /> : <p><Linkify text={message.body} /></p>}
+                  <time>{new Date(message.created_at).toLocaleString()}</time>
+                </div>
+              )
+            })}
           </div>
           <form className="thread-input" onSubmit={send}>
             <input maxLength={5000} value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={`Message ${active.name}`} aria-label="Message" />
             <button className="btn btn-primary" disabled={!draft.trim() || sending} aria-label="Send"><PaperPlaneRight size={18} /></button>
           </form></> : <div className="thread-empty"><ChatCircle size={24} /><p>Select a conversation</p></div>}
-        </section>
+        </section>}
       </div>
     </div>
   )
 }
 
-const NOTIF_ICON = {
-  paper_review: SealCheck, like: Heart, message: ChatCircle, comment: ChatCircle,
-  follow: UserPlus, paper_like: Heart, paper_comment: ChatCircle, review_request: SealCheck, coauthor: Users, story_mention: UserCircle, reel_like: Heart, reel_comment: ChatCircle, reel_tag: UserCircle, doc_invite: UserPlus, doc_joined: Users,
-  story_poll_vote: ChartBar, story_question_response: ChatCenteredDots, story_question_answered: ChatCenteredDots, story_quiz_answer: CheckCircle,
-  story_reshare: ShareFat, story_reaction: Heart, story_reply: ChatCircle,
-}
-
 export function Notifications({ user }) {
-  const [items, setItems] = useState([])
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
-  useEffect(() => {
-    let active = true
-    api('/notifications').then((result) => { if (active) setItems(result.items) })
-      .catch((err) => { if (active) setError(err.message) })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
-  }, [])
-  const markRead = async (item) => {
-    if (item.read_at) return
+  const [filter, setFilter] = useState('all')
+  const [state, setState] = useState({ items: [], page: 0, hasMore: false, loading: true, error: '' })
+  const [unreadTotal, setUnreadTotal] = useState(0)
+
+  const load = useCallback(async (page, replace) => {
+    setState((current) => ({ ...current, loading: true, error: '' }))
     try {
-      const updated = await api(`/notifications/${item.id}/read`, { method: 'PUT' })
-      setItems((current) => current.map((notification) => notification.id === item.id ? { ...notification, read_at: updated.read_at } : notification))
-      window.dispatchEvent(new Event('snarp:unread-changed'))
-    } catch (err) { setError(err.message) }
+      const result = await api(`/notifications?filter=${filter}&page=${page}&limit=30`)
+      setState((current) => ({ items: replace ? result.items : [...current.items, ...result.items], page, hasMore: result.hasMore, loading: false, error: '' }))
+    } catch (err) {
+      setState((current) => ({ ...current, loading: false, error: err.message }))
+    }
+  }, [filter])
+
+  useEffect(() => { load(1, true) }, [load])
+
+  useEffect(() => {
+    const refresh = () => api('/notifications/unread-count').then((counts) => setUnreadTotal(counts.notifications)).catch(() => {})
+    refresh()
+    window.addEventListener('snarp:unread-changed', refresh)
+    return () => window.removeEventListener('snarp:unread-changed', refresh)
+  }, [])
+
+  const markRead = async (item) => {
+    try {
+      const readAt = await markNotificationRead(api, item)
+      setState((current) => ({ ...current, items: current.items.map((n) => (n.id === item.id ? { ...n, read_at: readAt } : n)) }))
+    } catch (err) { setState((current) => ({ ...current, error: err.message })) }
   }
   const markAllRead = async () => {
-    try { await api('/notifications/read-all', { method: 'PUT' }); setItems((current) => current.map((item) => ({ ...item, read_at: item.read_at ?? new Date().toISOString() }))); window.dispatchEvent(new Event('snarp:unread-changed')) }
-    catch (err) { setError(err.message) }
+    try {
+      await api('/notifications/read-all', { method: 'PUT' })
+      const now = new Date().toISOString()
+      setState((current) => ({ ...current, items: filter === 'unread' ? [] : current.items.map((n) => ({ ...n, read_at: n.read_at ?? now })) }))
+      window.dispatchEvent(new Event('snarp:unread-changed'))
+    } catch (err) { setState((current) => ({ ...current, error: err.message })) }
   }
-  const target = (item) => {
-    if (item.entity_type === 'conversation') return `/messages?conversation=${item.entity_id}`
-    if (item.kind === 'paper_review') return item.entity_id ? `/my-submissions/${item.entity_id}` : '/my-submissions'
-    if (item.kind === 'story_mention') return `/?story=${item.entity_id}`
-    // Story activity (PR #21) points at a story; open the stories of whoever it is about.
-    if (item.kind?.startsWith('story_')) return item.kind === 'story_reshare' || item.kind === 'story_question_answered' ? `/?story=${item.actor_id ?? user.id}` : `/?story=${user.id}`
-    if (['reel_like', 'reel_comment', 'reel_tag'].includes(item.kind)) return `/reels?reel=${item.entity_id}`
-    if (item.kind === 'doc_invite' || item.kind === 'doc_joined') return '/docs'
-    if (item.kind === 'review_request') return `/reviews/${item.entity_id}`
-    if (item.kind === 'coauthor' && item.entity_type === 'paper') return `/my-submissions/${item.entity_id}`
-    if (item.entity_type === 'paper') return `/articles/${item.entity_id}`
-    if (item.entity_type === 'user') return `/users/${item.entity_id}`
-    if (item.entity_type === 'post') return `/users/${user.id}?post=${item.entity_id}#post-${item.entity_id}`
-    return '/'
+
+  const groups = []
+  for (const item of state.items) {
+    const day = notificationDay(item.created_at)
+    if (groups.at(-1)?.day !== day) groups.push({ day, items: [] })
+    groups.at(-1).items.push(item)
   }
+  const emptyText = filter === 'unread' ? 'You are all caught up.' : filter === 'all' ? 'No notifications yet.' : 'Nothing here yet.'
+
   return (
-    <div className="page">
-      <PageHeader title="Notifications">
-        <button className="btn btn-ghost btn-sm" onClick={markAllRead} disabled={!items.some((item) => !item.read_at)}>
-          Mark all as read
-        </button>
-      </PageHeader>
-      {error && <p className="alert" role="alert">{error}</p>}
-      {loading && <p className="muted-sm">Loading notifications…</p>}
-      {items.length === 0 && !loading ? <div className="panel empty"><p>No notifications yet.</p></div> : <ul className="panel notif-list">
-        {items.map((n) => {
-          const Icon = NOTIF_ICON[n.kind] ?? Bell
-          return (
-            <li key={n.id} className={`notif ${!n.read_at ? 'unread' : ''}`}>
-              <span className={`notif-icon notif-${n.kind}`}><Icon size={18} weight="fill" /></span>
-              <Link to={target(n)} onClick={() => markRead(n)}>{n.text}</Link>
-              <time>{new Date(n.created_at).toLocaleString()}</time>
-            </li>
-          )
-        })}
-      </ul>}
+    <div className="page notif-page">
+      <header className="notif-page-head">
+        <div>
+          <h1>Notifications</h1>
+          <p>{unreadTotal > 0 ? `${unreadTotal} unread` : 'All caught up'}</p>
+        </div>
+        <div className="notif-page-actions">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={markAllRead} disabled={unreadTotal === 0}><Checks size={16} /> Mark all as read</button>
+          <Link className="icon-btn" to="/settings?tab=notifications" aria-label="Notification settings" title="Notification settings"><GearSix size={18} /></Link>
+        </div>
+      </header>
+      <div className="notif-filters" role="tablist" aria-label="Filter notifications">
+        {NOTIFICATION_FILTERS.map((option) => (
+          <button key={option.key} type="button" role="tab" aria-selected={filter === option.key} className={filter === option.key ? 'is-active' : ''} onClick={() => setFilter(option.key)}>
+            {option.label}{option.key === 'unread' && unreadTotal > 0 && <span className="notif-filter-count">{unreadTotal > 99 ? '99+' : unreadTotal}</span>}
+          </button>
+        ))}
+      </div>
+      {state.error && <p className="alert" role="alert">{state.error}</p>}
+      {state.items.length === 0 && !state.loading ? (
+        <div className="panel notif-empty">
+          <span aria-hidden="true"><Bell size={26} /></span>
+          <p>{emptyText}</p>
+        </div>
+      ) : (
+        <div className="panel notif-card">
+          {groups.map((group) => (
+            <section key={group.day} className="notif-group" aria-label={group.day}>
+              <h2>{group.day}</h2>
+              <ul className="notif-rows">
+                {group.items.map((item) => <NotificationItem key={item.id} item={item} userId={user.id} onOpen={markRead} onMarkRead={markRead} />)}
+              </ul>
+            </section>
+          ))}
+          {state.loading && <p className="notif-loading">Loading…</p>}
+          {state.hasMore && !state.loading && (
+            <button type="button" className="notif-more" onClick={() => load(state.page + 1, false)}>Show older notifications</button>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -1626,7 +1746,7 @@ export function MySubmissions() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const withdraw = async (paper) => {
-    if (!window.confirm(`Withdraw "${paper.title}"? It is removed from peer review together with its reviews and earlier versions. This cannot be undone.`)) return
+    if (!(await askConfirm({ title: `Withdraw "${paper.title}"?`, message: 'It is removed from peer review together with its reviews and earlier versions. This cannot be undone.', confirmText: 'Withdraw' }))) return
     setError(''); setNotice('')
     try {
       await api(`/papers/${paper.id}`, { method: 'DELETE' })
@@ -1652,23 +1772,20 @@ export function MySubmissions() {
   </div>
 }
 
-const THEME_OPTIONS = [
-  { value: 'system', label: 'System', icon: Desktop },
-  { value: 'light', label: 'Light', icon: Sun },
-  { value: 'dark', label: 'Dark', icon: Moon },
-]
-
 const SETTINGS_TABS = [
   { key: 'profile', label: 'Profile', hint: 'Photo, name and research details', icon: UserCircle },
-  { key: 'appearance', label: 'Appearance', hint: 'Theme and dark mode', icon: Palette },
-  { key: 'account', label: 'Account', hint: 'Account type and deletion', icon: IdentificationCard },
+  { key: 'appearance', label: 'Appearance', hint: 'Theme, text size and motion', icon: Palette },
+  { key: 'notifications', label: 'Notifications', hint: 'Choose which alerts you get', icon: Bell },
+  { key: 'privacy', label: 'Privacy', hint: 'Messages, leaderboard and your data', icon: ShieldCheck },
+  { key: 'account', label: 'Account', hint: 'Account type, close friends and deletion', icon: IdentificationCard },
   { key: 'security', label: 'Security', hint: 'Password and devices', icon: LockKey },
+  { key: 'reports', label: 'My reports', hint: 'Reports you sent and their status', icon: Flag },
   { key: 'help', label: 'Help', hint: 'Questions and contact', icon: Question, mobileOnly: true },
 ]
 
 const ACCOUNT_TYPES = [
-  { role: 'user', title: 'Member', icon: BookOpenText, text: 'Read and discuss research: post, comment, follow researchers, join communities and events.' },
-  { role: 'author', title: 'Author', icon: PenNib, text: 'Everything a member can do, plus submit papers for publication and peer-review other researchers\' papers.' },
+  { role: 'user', title: 'Member', icon: BookOpenText, text: 'Post, comment, follow and join communities.' },
+  { role: 'author', title: 'Author', icon: PenNib, text: 'Member features plus submitting and reviewing papers.' },
 ]
 
 function AccountTypeSection({ user, onUserUpdate }) {
@@ -1679,7 +1796,7 @@ function AccountTypeSection({ user, onUserUpdate }) {
   const save = async (event) => {
     event.preventDefault()
     if (choice === user.role) return
-    if (choice === 'user' && !window.confirm('Switch to a Member account? You will no longer be able to submit new papers or review other papers. Your papers stay published or under review, and you can still revise them.')) return
+    if (choice === 'user' && !(await askConfirm({ title: 'Switch to a Member account?', message: 'You will no longer be able to submit new papers or review other papers. Your papers stay published or under review, and you can still revise them.', confirmText: 'Switch', tone: 'primary' }))) return
     setState({ saving: true, error: '', done: '' })
     try {
       const { role } = await api('/auth/me/role', { method: 'PUT', body: { role: choice } })
@@ -1694,7 +1811,7 @@ function AccountTypeSection({ user, onUserUpdate }) {
     <form className="panel settings-section" onSubmit={save}>
       <div className="settings-section-head">
         <h2>Account type</h2>
-        <p>{switchable ? 'Switch between Member and Author at any time.' : 'Your role is assigned by an administrator.'}</p>
+        <p>{switchable ? 'Switch any time.' : 'Set by an administrator.'}</p>
       </div>
       <div className="settings-fields">
         {state.done && <p className="notice" role="status">{state.done}</p>}
@@ -1728,75 +1845,181 @@ function AccountTypeSection({ user, onUserUpdate }) {
   )
 }
 
-function SessionsSection() {
-  const [sessions, setSessions] = useState(null)
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState('')
-
-  const load = () => api('/auth/sessions').then(setSessions).catch((err) => setError(err.message))
+function CloseFriendsSection({ user }) {
+  const [count, setCount] = useState(null)
+  const [open, setOpen] = useState(false)
+  const load = () => api('/stories/close-friends')
+    .then((data) => setCount(Array.isArray(data?.closeFriends) ? data.closeFriends.length : 0))
+    .catch(() => setCount(null))
   useEffect(() => { load() }, [])
-
-  const revoke = async (id) => {
-    setBusy(id ?? 'others')
-    setError('')
-    try {
-      await api(id ? `/auth/sessions/${id}` : '/auth/sessions', { method: 'DELETE' })
-      await load()
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setBusy('')
-    }
-  }
-
-  const others = sessions?.filter((session) => !session.current).length ?? 0
   return (
     <section className="panel settings-section">
       <div className="settings-section-head">
-        <h2>Where you're logged in</h2>
-        <p>Sign out of any device you don't recognise. Sessions end on their own after 7 days, or 1 day without "Keep me logged in".</p>
+        <h2>Close friends</h2>
+        <p>Who sees your Close friends stories.</p>
+      </div>
+      <div className="settings-fields">
+        <div className="switch-row">
+          <span>
+            <strong>Your list</strong>
+            <small>{count === null ? 'Loading…' : count === 0 ? 'No one added yet' : `${count} ${count === 1 ? 'person' : 'people'}`}</small>
+          </span>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOpen(true)}>Edit list</button>
+        </div>
+      </div>
+      {open && <CloseFriendsModal isOpen currentUser={user} onUpdated={load} onClose={() => { setOpen(false); load() }} />}
+    </section>
+  )
+}
+
+const NOTIFICATION_GROUPS = [
+  { key: 'likes', label: 'Likes and reactions', text: 'On your posts, papers, reels and stories' },
+  { key: 'comments', label: 'Comments and replies', text: 'On your posts, papers, reels and stories' },
+  { key: 'follows', label: 'New followers', text: 'When someone follows you' },
+  { key: 'mentions', label: 'Mentions and tags', text: 'Tags, mentions and story reshares' },
+  { key: 'stories', label: 'Story activity', text: 'Poll, quiz and question replies' },
+  { key: 'messages', label: 'Message alerts', text: 'Bell alerts for new messages' },
+]
+
+const MESSAGE_AUDIENCES = [
+  { value: 'everyone', title: 'Everyone', icon: UsersThree, text: 'Any SNARP member' },
+  { value: 'following', title: 'People you follow', icon: UserCheck, text: 'Only people you follow' },
+]
+
+
+function usePreferences() {
+  const [prefs, setPrefs] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    api('/settings/preferences').then((data) => { if (active) setPrefs(data) }).catch((err) => { if (active) setError(err.message) })
+    return () => { active = false }
+  }, [])
+  const save = async (change) => {
+    const before = prefs
+    setPrefs((current) => ({ ...current, ...change }))
+    setError('')
+    try {
+      setPrefs(await api('/settings/preferences', { method: 'PUT', body: change }))
+      return true
+    } catch (err) {
+      setPrefs(before)
+      setError(err.message)
+      return false
+    }
+  }
+  return { prefs, error, save }
+}
+
+function NotificationsSection() {
+  const { prefs, error, save } = usePreferences()
+  const muted = prefs?.muted_notification_groups ?? []
+  const allOn = muted.length === 0
+  const toggle = (key, on) => save({ muted_notification_groups: on ? muted.filter((item) => item !== key) : [...muted, key] })
+  return (
+    <section className="panel settings-section">
+      <div className="settings-section-head">
+        <h2>What you hear about</h2>
+        <p>Reviews, co-author requests and invites always come through.</p>
       </div>
       <div className="settings-fields">
         {error && <p className="alert" role="alert">{error}</p>}
-        {!sessions ? <p className="muted">Loading…</p> : (
-          <ul className="session-list">
-            {sessions.map((session) => {
-              const mobile = /Android|iOS/.test(session.device)
-              return (
-                <li key={session.id}>
-                  <span className="session-icon">{mobile ? <DeviceMobile size={18} /> : <Desktop size={18} />}</span>
-                  <div className="session-info">
-                    <strong>{session.device}{session.current && <span className="session-current">This device</span>}</strong>
-                    <span>
-                      Signed in {timeAgo(session.created_at)}
-                      {!session.current && <> · active {timeAgo(session.last_seen_at)}</>}
-                      {!session.remember && <> · ends when the browser closes</>}
-                    </span>
-                  </div>
-                  {!session.current && (
-                    <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => revoke(session.id)}>
-                      {busy === session.id ? 'Signing out…' : 'Sign out'}
-                    </button>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        )}
-        {others > 0 && (
+        {!prefs ? <p className="muted">Loading…</p> : <>
+          <div className="settings-switch-grid">
+            {NOTIFICATION_GROUPS.map(({ key, label, text }) => (
+              <label key={key} className="switch-row">
+                <span><strong>{label}</strong><small>{text}</small></span>
+                <input type="checkbox" role="switch" className="switch" checked={!muted.includes(key)} onChange={(e) => toggle(key, e.target.checked)} />
+              </label>
+            ))}
+          </div>
           <div className="form-actions">
-            <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => revoke(null)}>
-              <SignOut size={16} /> {busy === 'others' ? 'Signing out…' : `Sign out of ${others} other device${others === 1 ? '' : 's'}`}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => save({ muted_notification_groups: allOn ? NOTIFICATION_GROUPS.map((item) => item.key) : [] })}>
+              {allOn ? <><BellSlash size={15} /> Mute all</> : <><Bell size={15} /> Turn all on</>}
             </button>
           </div>
-        )}
+        </>}
       </div>
     </section>
   )
 }
 
+function PrivacySection() {
+  const { prefs, error, save } = usePreferences()
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState('')
+  const download = async () => {
+    setExporting(true)
+    setExportError('')
+    try {
+      const url = URL.createObjectURL(await apiBlob('/settings/export'))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `snarp-data-${new Date().toISOString().slice(0, 10)}.json`
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (err) {
+      setExportError(err.message)
+    } finally {
+      setExporting(false)
+    }
+  }
+  return (
+    <>
+      <section className="panel settings-section">
+        <div className="settings-section-head">
+          <h2>Who can message you</h2>
+          <p>Existing chats stay.</p>
+        </div>
+        <div className="settings-fields">
+          {error && <p className="alert" role="alert">{error}</p>}
+          {!prefs ? <p className="muted">Loading…</p> : (
+            <fieldset className="account-types">
+              <legend className="sr-only">Who can message you</legend>
+              {MESSAGE_AUDIENCES.map(({ value, title, icon: Icon, text }) => (
+                <label key={value} className={prefs.allow_messages_from === value ? 'active' : ''}>
+                  <input type="radio" name="message-audience" value={value} checked={prefs.allow_messages_from === value} onChange={() => save({ allow_messages_from: value })} />
+                  <span className="account-type-icon"><Icon size={20} /></span>
+                  <span className="account-type-text"><strong>{title}</strong><span>{text}</span></span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+        </div>
+      </section>
+      <section className="panel settings-section">
+        <div className="settings-section-head">
+          <h2>Leaderboard</h2>
+          <p>Points still count when hidden.</p>
+        </div>
+        <div className="settings-fields">
+          {prefs && (
+            <label className="switch-row">
+              <span><strong>Show me on the leaderboard</strong><small>{prefs.hide_from_leaderboard ? 'Hidden' : 'Visible to everyone'}</small></span>
+              <input type="checkbox" role="switch" className="switch" checked={!prefs.hide_from_leaderboard} onChange={(e) => save({ hide_from_leaderboard: !e.target.checked })} />
+            </label>
+          )}
+        </div>
+      </section>
+      <section className="panel settings-section">
+        <div className="settings-section-head">
+          <h2>Your data</h2>
+          <p>A JSON copy of everything you've added.</p>
+        </div>
+        <div className="settings-fields">
+          {exportError && <p className="alert" role="alert">{exportError}</p>}
+          <div className="form-actions">
+            <button type="button" className="btn btn-secondary" onClick={download} disabled={exporting}>
+              <DownloadSimple size={16} /> {exporting ? 'Preparing…' : 'Download my data'}
+            </button>
+          </div>
+        </div>
+      </section>
+    </>
+  )
+}
+
 export function Settings({ user, onUserUpdate, onAccountDeleted }) {
-  const theme = useTheme()
   const [params, setParams] = useSearchParams()
   const [profile, setProfile] = useState(() => ({
     name: user.name ?? '',
@@ -1813,8 +2036,6 @@ export function Settings({ user, onUserUpdate, onAccountDeleted }) {
   const [photoError, setPhotoError] = useState('')
   const [photoSaving, setPhotoSaving] = useState(false)
   const photoInput = useRef(null)
-  const [passwords, setPasswords] = useState({ current: '', next: '', confirm: '' })
-  const [passwordState, setPasswordState] = useState({ saving: false, error: '', done: false })
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deletePassword, setDeletePassword] = useState('')
   const [deleteState, setDeleteState] = useState({ saving: false, error: '' })
@@ -1848,27 +2069,6 @@ export function Settings({ user, onUserUpdate, onAccountDeleted }) {
       setSaveError(err.message)
     } finally {
       setSaving(false)
-    }
-  }
-
-  const changePassword = async (event) => {
-    event.preventDefault()
-    if (passwords.next !== passwords.confirm) {
-      setPasswordState({ saving: false, error: 'New passwords do not match', done: false })
-      return
-    }
-    const weakness = passwordProblem(passwords.next, { email: user.email, name: user.name })
-    if (weakness) {
-      setPasswordState({ saving: false, error: weakness, done: false })
-      return
-    }
-    setPasswordState({ saving: true, error: '', done: false })
-    try {
-      await api('/auth/me/password', { method: 'PUT', body: { currentPassword: passwords.current, newPassword: passwords.next } })
-      setPasswords({ current: '', next: '', confirm: '' })
-      setPasswordState({ saving: false, error: '', done: true })
-    } catch (err) {
-      setPasswordState({ saving: false, error: err.message, done: false })
     }
   }
 
@@ -1912,29 +2112,39 @@ export function Settings({ user, onUserUpdate, onAccountDeleted }) {
 
   return (
     <div className="page page-wide settings-layout">
-      <PageHeader title="Settings" sub="Manage your profile, how SNARP looks, your account and sign-in security." />
+      <PageHeader title="Settings" sub="Profile, appearance, alerts, privacy and security." />
       <div className="settings-shell">
         <nav className="settings-nav" aria-label="Settings sections">
-          {SETTINGS_TABS.map(({ key, label, hint, icon: Icon, mobileOnly }) => (
+          {SETTINGS_TABS.map(({ key, label, icon: Icon, mobileOnly }) => (
             <button key={key} type="button" className={`${tab === key ? 'active' : ''} ${mobileOnly ? 'settings-tab-mobile' : ''}`} aria-current={tab === key ? 'page' : undefined} onClick={() => openTab(key)}>
-              <Icon size={18} />
-              <span><strong>{label}</strong><small>{hint}</small></span>
+              <span className="settings-nav-icon"><Icon size={17} weight={tab === key ? 'fill' : 'regular'} /></span>
+              <strong>{label}</strong>
             </button>
           ))}
         </nav>
         <div className="settings-panes" aria-label={current.label}>
-          <h2 className="settings-pane-title">{current.label}</h2>
+          <div className="settings-pane-head">
+            <span className="settings-pane-icon"><current.icon size={20} weight="fill" /></span>
+            <div>
+              <h2>{current.label}</h2>
+              <p>{current.hint}</p>
+            </div>
+          </div>
           {tab === 'profile' && <>
           {saved && <p className="notice" role="status">Profile updated.</p>}
           {saveError && <p className="alert" role="alert">{saveError}</p>}
           {profile && <form className="panel settings-section" onSubmit={saveProfile}>
             <div className="settings-section-head">
-              <h2>Profile</h2>
-              <p>Shown on your public profile and next to your posts.</p>
+              <h2>Public profile</h2>
+              <p>Visible to everyone.</p>
             </div>
             <div className="settings-fields">
             <div className="settings-avatar">
               <Avatar name={user.name} size="lg" src={user.avatar_url} />
+              <span className="settings-avatar-text">
+                <strong>{user.name}</strong>
+                <small>JPG, PNG, GIF or WebP</small>
+              </span>
               <input
                 ref={photoInput}
                 type="file"
@@ -1944,7 +2154,7 @@ export function Settings({ user, onUserUpdate, onAccountDeleted }) {
               />
               <button
                 type="button"
-                className="btn btn-ghost btn-sm"
+                className="btn btn-secondary btn-sm"
                 onClick={() => photoInput.current?.click()}
                 disabled={photoSaving}
               >
@@ -1997,7 +2207,7 @@ export function Settings({ user, onUserUpdate, onAccountDeleted }) {
               </div>)}
               <button type="button" className="btn btn-ghost btn-sm add-link" onClick={() => setField('links', [...profile.links, { label: '', url: '' }])} disabled={profile.links.length >= 5}><Plus size={14} /> Add link</button>
             </div>
-            <div className="form-actions">
+            <div className="form-actions settings-save">
               <button className="btn btn-primary" disabled={saving}>{saving ? 'Saving…' : 'Save profile'}</button>
               <Link className="btn btn-ghost" to={`/users/${user.id}`}>View profile</Link>
             </div>
@@ -2005,45 +2215,18 @@ export function Settings({ user, onUserUpdate, onAccountDeleted }) {
           </form>}
           </>}
           {tab === 'appearance' && <>
-          <section className="panel settings-section">
-            <div className="settings-section-head">
-              <h2>Theme</h2>
-              <p>Choose how SNARP looks on this device. System follows your computer's setting.</p>
-            </div>
-            <div className="settings-fields">
-              <div className="theme-options" role="radiogroup" aria-label="Theme">
-                {THEME_OPTIONS.map(({ value, label, icon: Icon }) => (
-                  <button key={value} type="button" role="radio" aria-checked={theme.preference === value}
-                    className={`theme-option ${theme.preference === value ? 'active' : ''}`} onClick={() => theme.setPreference(value)}>
-                    <span className={`theme-swatch theme-swatch-${value}`} aria-hidden="true"><i /><i /><i /></span>
-                    <span><Icon size={16} /> {label}</span>
-                  </button>
-                ))}
-              </div>
-              <p className="settings-hint">Showing the {theme.resolved} theme now.</p>
-            </div>
-          </section>
-          <section className="panel settings-section">
-            <div className="settings-section-head">
-              <h2>Quick switch</h2>
-              <p>Flip between light and dark without leaving this page.</p>
-            </div>
-            <div className="settings-fields">
-              <label className="switch-row">
-                <span><strong>Dark mode</strong><small>{theme.preference === 'system' ? 'Following your system right now' : 'Set on this device'}</small></span>
-                <input type="checkbox" role="switch" className="switch" checked={theme.resolved === 'dark'}
-                  onChange={(e) => theme.setPreference(e.target.checked ? 'dark' : 'light')} />
-              </label>
-            </div>
-          </section>
-
+          <ThemeSection />
+          <DisplaySection />
           </>}
+          {tab === 'notifications' && <NotificationsSection />}
+          {tab === 'privacy' && <PrivacySection />}
           {tab === 'account' && <>
             <AccountTypeSection user={user} onUserUpdate={onUserUpdate} />
+            <CloseFriendsSection user={user} />
           <form className="panel settings-section" onSubmit={deleteAccount}>
             <div className="settings-section-head">
               <h2>Delete account</h2>
-              <p>Permanently removes your profile, posts, comments, messages, papers, and the communities and events you organise.</p>
+              <p>Removes your profile and everything you've posted. This can't be undone.</p>
             </div>
             <div className="settings-fields">
               {deleteState.error && <p className="alert" role="alert">{deleteState.error}</p>}
@@ -2066,38 +2249,9 @@ export function Settings({ user, onUserUpdate, onAccountDeleted }) {
           </form>
           </>}
           {tab === 'help' && <HelpContent />}
+          {tab === 'reports' && <MyReports />}
           {tab === 'security' && <>
-          <form className="panel settings-section" onSubmit={changePassword}>
-            <div className="settings-section-head">
-              <h2>Password</h2>
-              <p>Changing your password signs you out on every other device.</p>
-            </div>
-            <div className="settings-fields">
-              {passwordState.done && <p className="notice" role="status">Password changed.</p>}
-              {passwordState.error && <p className="alert" role="alert">{passwordState.error}</p>}
-              <div className="field">
-                <label htmlFor="s-current-password">Current password</label>
-                <input id="s-current-password" type="password" autoComplete="current-password" required value={passwords.current}
-                  onChange={(e) => setPasswords((current) => ({ ...current, current: e.target.value }))} />
-              </div>
-              <div className="form-row">
-                <div className="field">
-                  <label htmlFor="s-new-password">New password</label>
-                  <input id="s-new-password" type="password" autoComplete="new-password" required minLength={8} maxLength={72} value={passwords.next}
-                    onChange={(e) => setPasswords((current) => ({ ...current, next: e.target.value }))} />
-                  <PasswordMeter password={passwords.next} context={{ email: user.email, name: user.name }} />
-                </div>
-                <div className="field">
-                  <label htmlFor="s-confirm-password">Confirm new password</label>
-                  <input id="s-confirm-password" type="password" autoComplete="new-password" required minLength={8} maxLength={72} value={passwords.confirm}
-                    onChange={(e) => setPasswords((current) => ({ ...current, confirm: e.target.value }))} />
-                </div>
-              </div>
-              <div className="form-actions">
-                <button className="btn btn-primary" disabled={passwordState.saving}>{passwordState.saving ? 'Changing…' : 'Change password'}</button>
-              </div>
-            </div>
-          </form>
+          <PasswordSection user={user} />
             <SessionsSection />
           </>}
         </div>
@@ -2154,6 +2308,7 @@ export function Search({ user, onLogout }) {
   const [recommendationRequest, setRecommendationRequest] = useState(0)
 
   useEffect(() => {
+    if (!user) return undefined
     let active = true
     api('/papers/interest-matches')
       .then((result) => { if (active) setRecommendations(result) })
@@ -2168,9 +2323,10 @@ export function Search({ user, onLogout }) {
       })
       .finally(() => { if (active) setRecommendationLoading(false) })
     return () => { active = false }
-  }, [recommendationRequest])
+  }, [recommendationRequest, user])
 
   const refreshRecommendations = () => {
+    if (!user) return
     setRecommendationLoading(true)
     setRecommendationError(null)
     setRecommendationRequest((request) => request + 1)
@@ -2182,10 +2338,12 @@ export function Search({ user, onLogout }) {
     api(`/papers/search?q=${encodeURIComponent(query)}`).then((result) => { if (active) setPapers(result.items) }).catch((err) => { if (active) setPaperError(err.message) })
     api(`/users/search?q=${encodeURIComponent(query)}`).then((result) => { if (active) setUsers(result) }).catch((err) => { if (active) setUserError(err.message) })
     api(`/posts/search?q=${encodeURIComponent(query)}`).then((result) => { if (active) setPosts(result) }).catch((err) => { if (active) setPostError(err.message) })
-    api(`/communities?q=${encodeURIComponent(query)}`).then((result) => { if (active) setCommunities(result.items) }).catch((err) => { if (active) setCommunityError(err.message) })
-    api(`/events?q=${encodeURIComponent(query)}`).then((result) => { if (active) setEvents(result.items) }).catch((err) => { if (active) setEventError(err.message) })
+    if (user) {
+      api(`/communities?q=${encodeURIComponent(query)}`).then((result) => { if (active) setCommunities(result.items) }).catch((err) => { if (active) setCommunityError(err.message) })
+      api(`/events?q=${encodeURIComponent(query)}`).then((result) => { if (active) setEvents(result.items) }).catch((err) => { if (active) setEventError(err.message) })
+    }
     return () => { active = false }
-  }, [query])
+  }, [query, user])
   const shownPapers = q ? papers : []
   const total = communities.length + shownPapers.length + events.length + users.length + posts.length
   const updateCommunityMembership = async (community) => {
@@ -2202,29 +2360,31 @@ export function Search({ user, onLogout }) {
   }
   return (
     <div className="page">
-      <PageHeader title={`Results for "${params.get('q') ?? ''}"`} sub={`${total} result${total === 1 ? '' : 's'}`} />
-      <section className="recommendations" aria-labelledby="recommendations-title">
-        <div className="recommendation-heading">
-          <div>
-            <h2 className="section-title" id="recommendations-title">Recommended For You</h2>
-            <p className="recommendation-description">Discover research papers selected based on your interests.</p>
+      <PageHeader title={`Results for "${shortText(params.get('q'))}"`} sub={`${total} result${total === 1 ? '' : 's'}`} />
+      {user && (
+        <section className="recommendations" aria-labelledby="recommendations-title">
+          <div className="recommendation-heading">
+            <div>
+              <h2 className="section-title" id="recommendations-title">Recommended For You</h2>
+              <p className="recommendation-description">Discover research papers selected based on your interests.</p>
+            </div>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={refreshRecommendations} disabled={recommendationLoading}>
+              {recommendationLoading ? 'Refreshing…' : 'Refresh Recommendations'}
+            </button>
           </div>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={refreshRecommendations} disabled={recommendationLoading}>
-            {recommendationLoading ? 'Refreshing…' : 'Refresh Recommendations'}
-          </button>
-        </div>
-        {recommendationError && <p className="alert" role="alert">
-          {recommendationError.message}
-          {recommendationError.status ? ` (HTTP ${recommendationError.status})` : ''}
-        </p>}
-        {recommendationLoading
-          ? <p className="muted-sm" role="status">Loading recommendations…</p>
-          : recommendationError
-            ? null
-            : recommendations.length
-              ? <div className="stack">{recommendations.map((paper) => <PublishedPaperCard key={paper.id} paper={paper} />)}</div>
-              : <div className="panel empty"><h3>No recommendations yet</h3><p>No approved papers match your saved interests yet. Add or update interests in Settings, or check back as more papers are approved.</p></div>}
-      </section>
+          {recommendationError && <p className="alert" role="alert">
+            {recommendationError.message}
+            {recommendationError.status ? ` (HTTP ${recommendationError.status})` : ''}
+          </p>}
+          {recommendationLoading
+            ? <p className="muted-sm" role="status">Loading recommendations…</p>
+            : recommendationError
+              ? null
+              : recommendations.length
+                ? <div className="stack">{recommendations.map((paper) => <PublishedPaperCard key={paper.id} paper={paper} />)}</div>
+                : <div className="panel empty"><h3>No recommendations yet</h3><p>No approved papers match your saved interests yet. Add or update interests in Settings, or check back as more papers are approved.</p></div>}
+        </section>
+      )}
       {paperError && <p className="alert" role="alert">{paperError}</p>}
       {userError && <p className="alert" role="alert">{userError}</p>}
       {postError && <p className="alert" role="alert">{postError}</p>}
@@ -2232,7 +2392,7 @@ export function Search({ user, onLogout }) {
       {eventError && <p className="alert" role="alert">{eventError}</p>}
       {total === 0 && !paperError && <div className="panel empty"><h3>Nothing found</h3><p>Try a different word, like a topic or an author.</p></div>}
       {users.length > 0 && <><h2 className="section-title">Researchers</h2><div className="card-grid">{users.map((person) => <Link key={person.id} to={`/users/${person.id}`} className="panel researcher-card"><Avatar name={person.name} src={person.avatar_url} /><span><strong>{person.name}</strong><small>{person.institution || person.department || ROLE_LABEL[person.role]}</small></span></Link>)}</div></>}
-      {posts.length > 0 && <><h2 className="section-title">Posts</h2><ul className="post-stack">{posts.map((post) => <PostCard key={post.id} post={post} viewerId={user.id} viewerRole={user.role} onLogout={onLogout}
+      {posts.length > 0 && <><h2 className="section-title">Posts</h2><ul className="post-stack">{posts.map((post) => <PostCard key={post.id} post={post} viewerId={user?.id ?? null} viewerRole={user?.role ?? null} onLogout={onLogout}
         onUpdate={(updated) => setPosts((current) => current.map((item) => String(item.id) === String(updated.id) ? { ...item, ...updated } : item))}
         onRemove={(postId) => setPosts((current) => current.filter((item) => String(item.id) !== String(postId)))} />)}</ul></>}
       <QueryTopics query={query} />
@@ -2247,6 +2407,7 @@ export function Search({ user, onLogout }) {
 export function UserProfile({ user, onLogout }) {
   const { id } = useParams()
   const navigate = useNavigate()
+  const askToLogin = useLoginGate()
   const [profileParams] = useSearchParams()
   const pinnedPost = profileParams.get('post')
   const [result, setResult] = useState({ id: null, profile: null, error: '' })
@@ -2272,7 +2433,7 @@ export function UserProfile({ user, onLogout }) {
   if (result.id === id && result.error) return <div className="page"><p className="alert" role="alert">{result.error}</p><Link to="/">Back to feed</Link></div>
   if (!profile) return <div className="page"><div className="panel empty" aria-busy="true">Loading profile…</div></div>
 
-  const isMe = String(profile.id) === String(user.id)
+  const isMe = Boolean(user) && String(profile.id) === String(user.id)
   const posts = profile.posts.map((post) => ({
     ...post, user_id: profile.id, author_name: profile.name, author_role: profile.role, author_avatar_url: profile.avatar_url,
   }))
@@ -2283,13 +2444,14 @@ export function UserProfile({ user, onLogout }) {
     profile: { ...current.profile, post_count: current.profile.post_count - 1, posts: current.profile.posts.filter((post) => String(post.id) !== String(postId)) },
   }))
   const toggleFollow = async () => {
+    if (!user) return askToLogin?.('follow')
     setFollowing({ busy: true })
     setActionError('')
     try {
       const state = await api(`/users/${profile.id}/follow`, { method: 'PUT', body: { following: !profile.followed_by_me } })
       setResult((current) => ({ ...current, profile: { ...current.profile, ...state } }))
     } catch (err) {
-      if (err.status === 401) onLogout()
+      if (err.status === 401 && onLogout) onLogout()
       else setActionError(err.message)
     } finally { setFollowing({ busy: false }) }
   }
@@ -2302,6 +2464,7 @@ export function UserProfile({ user, onLogout }) {
     catch (err) { setActionError(err.message) }
   }
   const message = async () => {
+    if (!user) return askToLogin?.('message')
     try {
       const conversation = await api('/messages/conversations', { method: 'POST', body: { userId: profile.id } })
       navigate(`/messages?conversation=${conversation.id}`)
@@ -2364,10 +2527,12 @@ export function UserProfile({ user, onLogout }) {
         </div>
       </section>
 
-      <ProfileHighlights key={profile.id} profile={profile} isMe={isMe} backgrounds={BACKGROUNDS}
-        renderViewer={({ groups, onClose, onDeleted }) => (
-          <StoryViewer me={user} groups={groups} start={0} onClose={onClose} onSeen={() => {}} onDeleted={onDeleted} onAudience={() => {}} />
-        )} />
+      {user && (
+        <ProfileHighlights key={profile.id} profile={profile} isMe={isMe} backgrounds={BACKGROUNDS}
+          renderViewer={({ groups, onClose, onDeleted }) => (
+            <StoryViewer me={user} groups={groups} start={0} onClose={onClose} onSeen={() => {}} onDeleted={onDeleted} onAudience={() => {}} />
+          )} />
+      )}
 
       {missing.length > 0 && (
         <Link to="/settings" className="panel profile-nudge">
@@ -2408,7 +2573,7 @@ export function UserProfile({ user, onLogout }) {
             <p>{isMe ? 'Share an update, a question or something you are reading.' : `${profile.name.split(' ')[0]} has not shared anything yet.`}</p>
             {isMe && <Link to="/" className="btn btn-primary btn-sm">Write your first post</Link>}
           </div>
-          : <ul className="post-stack">{posts.map((post) => <PostCard key={post.id} post={post} viewerId={user.id} viewerRole={user.role} onUpdate={updatePost} onRemove={removePost} onLogout={onLogout} />)}</ul>
+          : <ul className="post-stack">{posts.map((post) => <PostCard key={post.id} post={post} viewerId={user?.id ?? null} viewerRole={user?.role ?? null} onUpdate={updatePost} onRemove={removePost} onLogout={onLogout} />)}</ul>
       ) : (
         profile.papers?.length
           ? <ul className="panel profile-paper-list">

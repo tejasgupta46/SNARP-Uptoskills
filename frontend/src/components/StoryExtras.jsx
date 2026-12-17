@@ -6,6 +6,7 @@ import { ChartBar, ChatCenteredDots, Question, X, Plus, Trash, PaperPlaneRight, 
 import { api } from '../api'
 import { Avatar } from './ui'
 import { timeAgo } from '../format'
+import { askConfirm } from './confirm'
 import StoryPollCard from './stories/StoryPollCard'
 import StoryQuestionCard from './stories/StoryQuestionCard'
 import StoryQuizCard from './stories/StoryQuizCard'
@@ -71,11 +72,16 @@ export function StickerEditor({ sticker, onChange, onClose }) {
 
 export function StickerChip({ sticker, onClick }) {
   const meta = STICKERS.find((item) => item.type === sticker.type)
-  const Icon = meta.icon
+  const question = sticker.question.trim() || `Your ${meta.label.toLowerCase()} question`
+  const options = sticker.options.map((text, index) => ({ id: index + 1, option_text: text.trim() || `Option ${index + 1}` }))
+  const open = (e) => { e.preventDefault(); e.stopPropagation(); onClick() }
   return (
-    <button type="button" className="story-sticker-chip" onClick={(e) => { e.stopPropagation(); onClick() }} title="Edit sticker">
-      <Icon size={16} weight="fill" /> <span>{sticker.question.trim() || meta.label}</span>
-    </button>
+    <div className="story-sticker story-sticker-preview" role="button" tabIndex={0} aria-label={`Edit ${meta.label.toLowerCase()}`} title="Tap to edit"
+      onClickCapture={open} onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') open(e) }}>
+      {sticker.type === 'poll' && <StoryPollCard poll={{ question, options, total_votes: 0, my_vote: null }} />}
+      {sticker.type === 'quiz' && <StoryQuizCard quiz={{ question_text: question, options, correct_option_id: sticker.correct + 1 }} previewOnly />}
+      {sticker.type === 'question' && <StoryQuestionCard question={{ question_text: question, my_response: null }} previewOnly />}
+    </div>
   )
 }
 
@@ -338,7 +344,7 @@ export function ProfileHighlights({ profile, isMe, backgrounds, renderViewer }) 
   }
 
   const remove = async (item) => {
-    if (!window.confirm(`Delete the highlight "${item.title}"? The stories in it are not deleted.`)) return
+    if (!(await askConfirm({ title: `Delete the highlight "${item.title}"?`, message: 'The stories in it are not deleted.', confirmText: 'Delete' }))) return
     try {
       await api(`/stories/highlights/${item.id}`, { method: 'DELETE' })
       setHighlights((list) => list.filter((entry) => entry.id !== item.id))

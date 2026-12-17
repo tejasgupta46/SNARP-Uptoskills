@@ -60,8 +60,18 @@ await step('unknown API route returns JSON 404', async () => {
   assert.equal(typeof r.data.error, 'string')
 })
 
-await step('protected route rejects anonymous requests', async () => {
-  assert.equal((await call('GET', '/api/posts')).status, 401)
+await step('public posts feed allows anonymous guest reads', async () => {
+  const r = await call('GET', '/api/posts')
+  assert.equal(r.status, 200)
+  assert.ok(Array.isArray(r.data.items))
+})
+
+await step('protected and engagement routes reject anonymous requests', async () => {
+  assert.equal((await call('GET', '/api/auth/me')).status, 401)
+  assert.equal((await call('GET', '/api/notifications')).status, 401)
+  assert.equal((await call('GET', '/api/posts?scope=following')).status, 401)
+  assert.equal((await call('PUT', '/api/posts/1/like', { json: { liked: true } })).status, 401)
+  assert.equal((await call('POST', '/api/posts/1/comments', { json: { body: 'Guest attempt' } })).status, 401)
 })
 
 await step('sign up', async () => {
@@ -108,6 +118,40 @@ await step('comment and list comments', async () => {
   commentId = r.data.id
   const list = await call('GET', `/api/posts/${postId}/comments`, { token })
   assert.ok(list.data.some((comment) => String(comment.id) === String(commentId)))
+})
+
+await step('guests can read posts, search and comments', async () => {
+  const feed = await call('GET', '/api/posts')
+  assert.equal(feed.status, 200)
+  assert.ok(feed.data.items.some((item) => String(item.id) === String(postId)))
+  assert.equal(feed.data.items.find((item) => String(item.id) === String(postId)).liked_by_me, false)
+  assert.equal((await call('GET', '/api/posts/search?q=Smoke')).status, 200)
+  const comments = await call('GET', `/api/posts/${postId}/comments`)
+  assert.equal(comments.status, 200)
+  assert.ok(comments.data.some((comment) => String(comment.id) === String(commentId)))
+  assert.equal((await call('GET', '/api/posts?scope=following')).status, 401)
+})
+
+await step('a shared post link opens for guests and members', async () => {
+  const guest = await call('GET', `/api/posts/${postId}`)
+  assert.equal(guest.status, 200)
+  assert.equal(guest.data.body, 'Smoke test post')
+  assert.equal(guest.data.liked_by_me, false)
+  assert.equal((await call('GET', `/api/posts/${postId}`, { token })).status, 200)
+  assert.equal((await call('GET', '/api/posts/999999999')).status, 404)
+  assert.equal((await call('GET', '/api/posts/not-a-number')).status, 404)
+})
+
+await step('guests cannot like, comment, report or delete', async () => {
+  assert.equal((await call('PUT', `/api/posts/${postId}/like`, { json: { liked: true } })).status, 401)
+  assert.equal((await call('POST', `/api/posts/${postId}/comments`, { json: { body: 'guest' } })).status, 401)
+  assert.equal((await call('POST', `/api/posts/${postId}/report`, { json: { reason: 'guest report' } })).status, 401)
+  assert.equal((await call('GET', `/api/posts/${postId}/likes`)).status, 200)
+  assert.equal((await call('DELETE', `/api/comments/${commentId}`)).status, 401)
+  assert.equal((await call('POST', '/api/views', { json: { items: [{ type: 'post', id: String(postId) }] } })).status, 401)
+  const bad = await call('PUT', `/api/posts/${postId}/like`, { token: 'not-a-real-token', json: { liked: true } })
+  assert.equal(bad.status, 401)
+  assert.equal((await call('GET', '/api/posts', { token: 'not-a-real-token' })).status, 401)
 })
 
 await step('delete comment', async () => {
@@ -197,7 +241,7 @@ await step('delete the account, leaving no test data behind', async () => {
 
 if (EXPECT_FRONTEND) {
   await step('frontend is served with client-side routes', async () => {
-    for (const path of ['/', '/settings']) {
+    for (const path of ['/', '/settings', '/explore', '/post/1']) {
       const r = await call('GET', path)
       assert.equal(r.status, 200)
       assert.match(String(r.data), /<div id="root">/)

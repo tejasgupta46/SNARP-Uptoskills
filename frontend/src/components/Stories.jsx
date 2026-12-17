@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
-  At, CaretLeft, CaretRight, ChartBar, Check, Eye, Globe, ImageSquare, MagnifyingGlass, PaperPlaneRight, Plus, ShareFat, Sparkle, SpeakerHigh, SpeakerSlash, Star, TextAa, Trash, UsersThree, X,
+  ArrowClockwise, ArrowCounterClockwise, ArrowsClockwise, At, CaretLeft, CaretRight, ChartBar, Check, Eye, FlipHorizontal, Globe, ImageSquare, MagicWand, MagnifyingGlass, Pause, PaperPlaneRight, Plus, ShareFat,
+  SlidersHorizontal, Sparkle, SpeakerHigh, SpeakerSlash, Star, TextAa, Trash, UsersThree, X,
 } from '@phosphor-icons/react'
 import { api } from '../api'
 import { Avatar } from './ui'
 import { timeAgo } from '../format'
-import CloseFriendsModal from './stories/CloseFriendsModal'
+import { askConfirm, showNotice } from './confirm'
 import { AddToHighlight, StickerChip, StickerEditor, StoryActivity, StoryReplyBar, StoryStickers } from './StoryExtras'
 import { attachSticker, BACKGROUNDS, emptySticker, stickerProblem } from './story-kit'
 
@@ -18,6 +19,18 @@ const PART_SECONDS = 15
 const MAX_VIDEO_SECONDS = 60
 const TEXT_MAX = 150
 const MAX_EDGE = 1920
+const NO_FIT = { zoom: 1, x: 0, y: 0, rotate: 0, flip: false }
+const FILTERS = [
+  { key: 'none', label: 'Original', css: 'none' },
+  { key: 'vivid', label: 'Vivid', css: 'saturate(1.45) contrast(1.08)' },
+  { key: 'warm', label: 'Warm', css: 'sepia(0.28) saturate(1.25) hue-rotate(-8deg)' },
+  { key: 'cool', label: 'Cool', css: 'saturate(1.1) hue-rotate(14deg) brightness(1.03)' },
+  { key: 'mono', label: 'Mono', css: 'grayscale(1) contrast(1.1)' },
+  { key: 'fade', label: 'Fade', css: 'contrast(0.86) brightness(1.08) saturate(0.8)' },
+  { key: 'noir', label: 'Noir', css: 'grayscale(1) contrast(1.45) brightness(0.9)' },
+]
+const MIN_ZOOM = 0.5
+const MAX_ZOOM = 4
 const IMAGE_TYPES = /^image\/(jpeg|png|gif|webp)$/
 const VIDEO_TYPES = /^video\/(mp4|webm|quicktime)$/
 
@@ -31,6 +44,14 @@ const inkOn = (color) => (LIGHT_COLORS.has(color) ? '#111111' : '#ffffff')
 const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
 let layerSeq = 0
 const newLayerId = () => { layerSeq += 1; return layerSeq }
+const filterCss = (key) => FILTERS.find((item) => item.key === key)?.css ?? 'none'
+const normalAngle = (deg) => ((((Math.round(deg) + 180) % 360) + 360) % 360) - 180
+const snapAngle = (deg) => {
+  const target = Math.round(deg / 90) * 90
+  return Math.abs(deg - target) < 4 ? normalAngle(target) : normalAngle(deg)
+}
+const photoTransform = (fit) => `translate(${fit.x * 100}%, ${fit.y * 100}%) rotate(${fit.rotate}deg) scale(${fit.zoom * (fit.flip ? -1 : 1)}, ${fit.zoom})`
+const reducedMotion = () => document.documentElement.dataset.motion === 'reduce' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
 // Same rule as the server: parts of up to 15 seconds, a tail under half a second is dropped.
 function splitParts(duration) {
@@ -89,13 +110,41 @@ function readVideo(file) {
 }
 
 // Photos over 5 MB (or very large ones) are scaled down to 1920 px and saved as JPEG.
-async function prepareImage(media) {
-  if (media.file.size <= MAX_IMAGE && Math.max(media.width, media.height) <= MAX_EDGE * 2) return media.file
-  const scale = Math.min(1, MAX_EDGE / Math.max(media.width, media.height))
+const isFitted = (fit) => fit.zoom !== 1 || fit.x !== 0 || fit.y !== 0 || fit.rotate % 360 !== 0 || fit.flip
+
+function drawFitted(canvas, media, fit, filter) {
+  canvas.width = 1080
+  canvas.height = 1920
+  const { width, height } = canvas
+  const ctx = canvas.getContext('2d')
+  const cover = Math.max(width / media.width, height / media.height) * 1.15
+  ctx.fillStyle = '#000000'
+  ctx.fillRect(0, 0, width, height)
+  ctx.filter = `blur(48px) brightness(0.7)${filter === 'none' ? '' : ` ${filter}`}`
+  ctx.drawImage(media.element, (width - media.width * cover) / 2, (height - media.height * cover) / 2, media.width * cover, media.height * cover)
+  const scale = Math.min(width / media.width, height / media.height) * fit.zoom
+  const w = media.width * scale
+  const h = media.height * scale
+  ctx.save()
+  ctx.translate(width / 2 + fit.x * width, height / 2 + fit.y * height)
+  ctx.rotate((fit.rotate * Math.PI) / 180)
+  ctx.scale(fit.flip ? -1 : 1, 1)
+  ctx.filter = filter
+  ctx.drawImage(media.element, -w / 2, -h / 2, w, h)
+  ctx.restore()
+}
+
+async function prepareImage(media, fit = NO_FIT, filter = 'none') {
+  const fitted = isFitted(fit) || filter !== 'none'
+  if (!fitted && media.file.size <= MAX_IMAGE && Math.max(media.width, media.height) <= MAX_EDGE * 2) return media.file
   const canvas = document.createElement('canvas')
-  canvas.width = Math.round(media.width * scale)
-  canvas.height = Math.round(media.height * scale)
-  canvas.getContext('2d').drawImage(media.element, 0, 0, canvas.width, canvas.height)
+  if (fitted) drawFitted(canvas, media, fit, filter)
+  else {
+    const scale = Math.min(1, MAX_EDGE / Math.max(media.width, media.height))
+    canvas.width = Math.round(media.width * scale)
+    canvas.height = Math.round(media.height * scale)
+    canvas.getContext('2d').drawImage(media.element, 0, 0, canvas.width, canvas.height)
+  }
   const encode = (quality) => new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality))
   let blob = await encode(0.88)
   if (blob && blob.size > MAX_IMAGE) blob = await encode(0.7)
@@ -190,6 +239,44 @@ function MentionPicker({ taken, onPick, onClose }) {
   )
 }
 
+function PhotoEditor({ media, fit, filter, tab, onTab, onFit, onFilter, onClose }) {
+  const stop = (e) => e.stopPropagation()
+  const turn = (by) => onFit({ ...fit, rotate: normalAngle(fit.rotate + by) })
+  return (
+    <div className="story-photo-editor" role="dialog" aria-label="Edit photo" onPointerDown={stop} onClick={stop} onWheel={stop}>
+      <div className="story-sticker-tabs" role="tablist" aria-label="Photo tools">
+        <button type="button" role="tab" aria-selected={tab === 'filters'} className={tab === 'filters' ? 'active' : ''} onClick={() => onTab('filters')}><MagicWand size={16} /> Filters</button>
+        <button type="button" role="tab" aria-selected={tab === 'rotate'} className={tab === 'rotate' ? 'active' : ''} onClick={() => onTab('rotate')}><ArrowsClockwise size={16} /> Rotate</button>
+      </div>
+      {tab === 'filters' ? (
+        <div className="story-filter-list" role="radiogroup" aria-label="Filter">
+          {FILTERS.map((item) => (
+            <button key={item.key} type="button" role="radio" aria-checked={filter === item.key} className={filter === item.key ? 'active' : ''} onClick={() => onFilter(item.key)}>
+              <img src={media.src} alt="" draggable={false} style={{ filter: item.css }} />
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="story-rotate">
+          <div className="story-rotate-dial">
+            <button type="button" className="story-tool story-tool-sm" onClick={() => turn(-90)} aria-label="Rotate 90 degrees left" title="Rotate left"><ArrowCounterClockwise size={16} weight="bold" /></button>
+            <output aria-live="polite">{fit.rotate}°</output>
+            <button type="button" className="story-tool story-tool-sm" onClick={() => turn(90)} aria-label="Rotate 90 degrees right" title="Rotate right"><ArrowClockwise size={16} weight="bold" /></button>
+          </div>
+          <input className="story-rotate-range" type="range" min="-180" max="180" step="1" value={fit.rotate} aria-label="Rotation angle"
+            onChange={(e) => onFit({ ...fit, rotate: Number(e.target.value) })} />
+          <div className="story-rotate-actions">
+            <button type="button" className={fit.flip ? 'active' : ''} aria-pressed={fit.flip} onClick={() => onFit({ ...fit, flip: !fit.flip })}><FlipHorizontal size={16} /> Mirror</button>
+            <button type="button" onClick={() => onFit({ ...fit, rotate: 0 })} disabled={fit.rotate === 0}>Straighten</button>
+          </div>
+        </div>
+      )}
+      <button type="button" className="story-photo-done" onClick={onClose}>Done</button>
+    </div>
+  )
+}
+
 const AUDIENCES = [
   { key: 'followers', label: 'Followers', icon: Globe, help: 'Everyone who follows you' },
   { key: 'friends', label: 'Friends', icon: UsersThree, help: 'Only followers you follow back' },
@@ -205,10 +292,16 @@ function StoryComposer({ me, onClose, onShared }) {
   const [mentionOpen, setMentionOpen] = useState(false)
   const [sticker, setSticker] = useState(null)
   const [stickerOpen, setStickerOpen] = useState(false)
-  const [friendsOpen, setFriendsOpen] = useState(false)
   const [drag, setDrag] = useState(null)
   const [state, setState] = useState({ busy: false, loading: false, error: '' })
+  const [fit, setFit] = useState(NO_FIT)
+  const [filter, setFilter] = useState('none')
+  const [photoOpen, setPhotoOpen] = useState(false)
+  const [photoTab, setPhotoTab] = useState('filters')
+  const [gesturing, setGesturing] = useState(false)
   const frameRef = useRef(null)
+  const fitRef = useRef(NO_FIT)
+  const pinchRef = useRef({ points: new Map(), start: null, moved: false })
   const fileRef = useRef(null)
   const dragRef = useRef(null)
   const mediaRef = useRef(null)
@@ -226,24 +319,25 @@ function StoryComposer({ me, onClose, onShared }) {
     setLayers((list) => list.filter((layer) => layer.type !== 'text' || layer.text.trim()))
   }, [])
 
-  const close = useCallback(() => {
+  const close = useCallback(async () => {
     if (state.busy) return
-    if ((media || layers.some((layer) => layer.type === 'mention' || layer.text.trim())) && !window.confirm('Discard this story?')) return
+    if ((media || layers.some((layer) => layer.type === 'mention' || layer.text.trim()))
+      && !(await askConfirm({ title: 'Discard this story?', message: 'What you have added so far will be lost.', confirmText: 'Discard' }))) return
     onClose()
   }, [state.busy, media, layers, onClose])
 
   useEffect(() => {
     const key = (e) => {
       if (e.key !== 'Escape') return
-      if (friendsOpen) return
       if (mentionOpen) setMentionOpen(false)
+      else if (photoOpen) setPhotoOpen(false)
       else if (stickerOpen) setStickerOpen(false)
       else if (selected) finish()
       else close()
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [mentionOpen, stickerOpen, friendsOpen, selected, finish, close])
+  }, [mentionOpen, photoOpen, stickerOpen, selected, finish, close])
 
   const patch = (change) => setLayers((list) => list.map((layer) => (layer.id === selected ? { ...layer, ...change } : layer)))
 
@@ -287,6 +381,8 @@ function StoryComposer({ me, onClose, onShared }) {
       if (mediaRef.current?.kind === 'video') URL.revokeObjectURL(mediaRef.current.src)
       mediaRef.current = next
       setMedia(next)
+      applyFit(NO_FIT)
+      setFilter('none')
       setState({ busy: false, loading: false, error: '' })
     } catch (err) {
       setState({ busy: false, loading: false, error: err.message })
@@ -298,11 +394,77 @@ function StoryComposer({ me, onClose, onShared }) {
     if (mediaRef.current?.kind === 'video') URL.revokeObjectURL(mediaRef.current.src)
     mediaRef.current = null
     setMedia(null)
+    applyFit(NO_FIT)
+    setFilter('none')
+    setPhotoOpen(false)
+  }
+
+  const applyFit = (next) => {
+    fitRef.current = next
+    setFit(next)
+  }
+
+  const onPhoto = (e) => media?.kind === 'image'
+    && (e.target === frameRef.current || e.target.classList.contains('story-media') || e.target.classList.contains('story-media-blur'))
+
+  const beginFit = () => {
+    const [a, b] = [...pinchRef.current.points.values()]
+    pinchRef.current.start = { fit: fitRef.current, a, b, dist: b ? Math.hypot(b.x - a.x, b.y - a.y) : 0, angle: b ? Math.atan2(b.y - a.y, b.x - a.x) : 0 }
+  }
+
+  const fitDown = (e) => {
+    if (!onPhoto(e)) return
+    const pinch = pinchRef.current
+    if (!pinch.points.size) pinch.moved = false
+    pinch.points.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    e.currentTarget.setPointerCapture(e.pointerId)
+    beginFit()
+    setGesturing(true)
+  }
+
+  const fitMove = (e) => {
+    const pinch = pinchRef.current
+    if (!pinch.start || !pinch.points.has(e.pointerId)) return
+    pinch.points.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    const rect = frameRef.current.getBoundingClientRect()
+    const [a, b] = [...pinch.points.values()]
+    const { start } = pinch
+    if (b && start.b) {
+      const zoom = clamp(start.fit.zoom * (Math.hypot(b.x - a.x, b.y - a.y) / (start.dist || 1)), MIN_ZOOM, MAX_ZOOM)
+      const dx = (a.x + b.x - start.a.x - start.b.x) / 2 / rect.width
+      const dy = (a.y + b.y - start.a.y - start.b.y) / 2 / rect.height
+      const twist = ((Math.atan2(b.y - a.y, b.x - a.x) - start.angle) * 180) / Math.PI
+      pinch.moved = true
+      applyFit({ ...start.fit, zoom, x: clamp(start.fit.x + dx, -1, 1), y: clamp(start.fit.y + dy, -1, 1), rotate: snapAngle(start.fit.rotate + twist) })
+      return
+    }
+    const dx = a.x - start.a.x
+    const dy = a.y - start.a.y
+    if (!pinch.moved && Math.hypot(dx, dy) < 5) return
+    pinch.moved = true
+    applyFit({ ...start.fit, x: clamp(start.fit.x + dx / rect.width, -1, 1), y: clamp(start.fit.y + dy / rect.height, -1, 1) })
+  }
+
+  const fitUp = (e) => {
+    const pinch = pinchRef.current
+    if (!pinch.points.delete(e.pointerId)) return
+    if (pinch.points.size) beginFit()
+    else {
+      pinch.start = null
+      setGesturing(false)
+    }
+  }
+
+  const fitWheel = (e) => {
+    if (!onPhoto(e)) return
+    applyFit({ ...fitRef.current, zoom: clamp(fitRef.current.zoom * Math.exp(-e.deltaY * 0.0015), MIN_ZOOM, MAX_ZOOM) })
   }
 
   const stageClick = (e) => {
-    if (e.target.closest('.story-layer, .story-tool, .story-colors, .story-size, .story-mention-pick, .story-gallery, .story-sticker-editor, .story-sticker-chip')) return
+    if (pinchRef.current.moved) { pinchRef.current.moved = false; return }
+    if (e.target.closest('.story-layer, .story-tool, .story-colors, .story-size, .story-mention-pick, .story-gallery, .story-sticker-editor, .story-sticker, .story-photo-editor')) return
     if (mentionOpen) { setMentionOpen(false); return }
+    if (photoOpen) { setPhotoOpen(false); return }
     if (stickerOpen) { setStickerOpen(false); return }
     if (selected) { finish(); return }
     const rect = frameRef.current.getBoundingClientRect()
@@ -391,7 +553,7 @@ function StoryComposer({ me, onClose, onShared }) {
       form.append('audience', audience)
       form.append('overlay', JSON.stringify(overlay))
       if (!media) form.append('background', background)
-      if (media?.kind === 'image') form.append('media', await prepareImage(media))
+      if (media?.kind === 'image') form.append('media', await prepareImage(media, fit, filterCss(filter)))
       if (media?.kind === 'video') {
         form.append('duration', String(media.duration))
         form.append('media', media.file)
@@ -402,7 +564,7 @@ function StoryComposer({ me, onClose, onShared }) {
       }
       onShared(result?.items?.length ?? 1)
     } catch (err) {
-      if (err.shared) { window.alert(err.message); onShared(1); return }
+      if (err.shared) { onShared(1); showNotice(err.message, 'Story shared'); return }
       setState({ busy: false, loading: false, error: err.status === 404 ? 'Stories are not switched on in the server yet. Restart the SNARP backend and try again.' : err.message })
     }
   }
@@ -415,10 +577,13 @@ function StoryComposer({ me, onClose, onShared }) {
       <div className={`story-compose ${state.busy ? 'is-busy' : ''}`}>
         <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,video/quicktime" hidden onChange={pick} />
         <div className="story-frame-box">
-          <div ref={frameRef} className={`story-frame ${media ? `has-${media.kind}` : 'has-text'}`} style={!media ? { background: BACKGROUNDS[background] } : undefined} onClick={stageClick}>
+          <div ref={frameRef} className={`story-frame ${media ? `has-${media.kind}` : 'has-text'} ${gesturing ? 'is-gesturing' : ''}`} style={!media ? { background: BACKGROUNDS[background] } : undefined} onClick={stageClick}
+            onPointerDown={fitDown} onPointerMove={fitMove} onPointerUp={fitUp} onPointerCancel={fitUp} onWheel={fitWheel}>
             {media?.kind === 'image' && <>
-              <img className="story-media-blur" src={media.src} alt="" aria-hidden="true" draggable={false} />
-              <img className="story-media" src={media.src} alt="Your story" draggable={false} />
+              <img className="story-media-blur" src={media.src} alt="" aria-hidden="true" draggable={false}
+                style={filter === 'none' ? undefined : { filter: `blur(24px) brightness(0.7) ${filterCss(filter)}` }} />
+              <img className="story-media" src={media.src} alt="Your story" draggable={false}
+                style={{ transform: isFitted(fit) ? photoTransform(fit) : undefined, filter: filter === 'none' ? undefined : filterCss(filter) }} />
             </>}
             {media?.kind === 'video' && <video className="story-media" src={media.src} autoPlay muted loop playsInline aria-label="Your story video" />}
             {empty && !state.loading && <p className="story-placeholder">Tap to type</p>}
@@ -446,12 +611,21 @@ function StoryComposer({ me, onClose, onShared }) {
                 <button type="button" className="story-tool story-tool-done" onClick={finish}>Done</button>
               </> : <>
                 <button type="button" className="story-tool" onClick={() => addText()} aria-label="Add text" title="Add text"><TextAa size={20} weight="bold" /></button>
-                <button type="button" className="story-tool" onClick={() => setMentionOpen(true)} aria-label="Mention a friend" title="Mention a friend"><At size={20} weight="bold" /></button>
-                <button type="button" className={`story-tool ${sticker ? 'active' : ''}`} onClick={() => { setMentionOpen(false); if (!sticker) setSticker(emptySticker('poll')); setStickerOpen(true) }}
+                <button type="button" className="story-tool" onClick={() => { setPhotoOpen(false); setMentionOpen(true) }} aria-label="Mention a friend" title="Mention a friend"><At size={20} weight="bold" /></button>
+                <button type="button" className={`story-tool ${sticker ? 'active' : ''}`} onClick={() => { setMentionOpen(false); setPhotoOpen(false); if (!sticker) setSticker(emptySticker('poll')); setStickerOpen(true) }}
                   aria-label="Add a poll, question or quiz" title="Poll, question or quiz"><ChartBar size={20} weight="bold" /></button>
                 {!media && (
                   <button type="button" className="story-tool story-tool-bg" style={{ '--bg': BACKGROUNDS[background] }} title="Change background" aria-label="Change background"
                     onClick={() => setBackground((key) => BACKGROUND_KEYS[(BACKGROUND_KEYS.indexOf(key) + 1) % BACKGROUND_KEYS.length])} />
+                )}
+                {media?.kind === 'image' && (
+                  <button type="button" className={`story-tool ${photoOpen || filter !== 'none' || fit.rotate || fit.flip ? 'active' : ''}`} aria-pressed={photoOpen}
+                    onClick={() => { setMentionOpen(false); setStickerOpen(false); setPhotoOpen((open) => !open) }} aria-label="Filters and rotation" title="Filters and rotation">
+                    <SlidersHorizontal size={20} weight="bold" />
+                  </button>
+                )}
+                {media?.kind === 'image' && isFitted(fit) && (
+                  <button type="button" className="story-tool" onClick={() => applyFit(NO_FIT)} aria-label="Reset photo size" title="Reset photo size"><ArrowCounterClockwise size={18} /></button>
                 )}
                 {media && <button type="button" className="story-tool" onClick={removeMedia} aria-label={`Remove ${media.kind === 'video' ? 'video' : 'photo'}`} title={`Remove ${media.kind === 'video' ? 'video' : 'photo'}`}><Trash size={18} /></button>}
               </>}
@@ -472,10 +646,13 @@ function StoryComposer({ me, onClose, onShared }) {
               </>
             )}
 
-            {sticker && !stickerOpen && <StickerChip sticker={sticker} onClick={() => setStickerOpen(true)} />}
+            {photoOpen && media?.kind === 'image' && (
+              <PhotoEditor media={media} fit={fit} filter={filter} tab={photoTab} onTab={setPhotoTab} onFit={applyFit} onFilter={setFilter} onClose={() => setPhotoOpen(false)} />
+            )}
+            {sticker && !stickerOpen && !photoOpen && <StickerChip sticker={sticker} onClick={() => setStickerOpen(true)} />}
             {stickerOpen && sticker && <StickerEditor sticker={sticker} onChange={(next) => { setSticker(next); if (!next) setStickerOpen(false) }} onClose={() => setStickerOpen(false)} />}
 
-            {!current && !mentionOpen && !stickerOpen && !drag && (
+            {!current && !mentionOpen && !stickerOpen && !photoOpen && !drag && (
               <button type="button" className="story-gallery" onClick={() => fileRef.current.click()} aria-label="Add a photo or video" title="Photo or video">
                 <ImageSquare size={22} />
                 <span>{media ? 'Change' : 'Photo / video'}</span>
@@ -495,25 +672,23 @@ function StoryComposer({ me, onClose, onShared }) {
         )}
         {state.error && <p className="story-error" role="alert">{state.error}</p>}
         <div className="story-compose-foot">
-          <span className="story-compose-note">Shown for 24 hours. <strong>Your story</strong>: all followers. <strong>Friends</strong>: only followers you follow back. <strong>Close friends</strong>: <button type="button" className="link-btn" onClick={() => setFriendsOpen(true)}>your list</button>.</span>
           <div className="story-share-row">
             <button type="button" className="story-share" onClick={() => share('followers')} disabled={!!state.busy || state.loading} title="Share with everyone who follows you">
               <Avatar name={me.name} src={me.avatar_url} size="sm" />
-              {state.busy === 'followers' ? 'Sharing…' : 'Your story'}
+              <span className="story-share-text">{state.busy === 'followers' ? 'Sharing…' : 'Your story'}</span>
             </button>
             <button type="button" className="story-share story-share-friends" onClick={() => share('friends')} disabled={!!state.busy || state.loading} title="Share only with followers you follow back">
               <span className="story-friends-dot"><UsersThree size={15} weight="fill" /></span>
-              {state.busy === 'friends' ? 'Sharing…' : 'Friends'}
-              <PaperPlaneRight size={16} weight="fill" />
+              <span className="story-share-text">{state.busy === 'friends' ? 'Sharing…' : 'Friends'}</span>
+              <PaperPlaneRight size={16} weight="fill" className="story-share-send" />
             </button>
             <button type="button" className="story-share story-share-close" onClick={() => share('close_friends')} disabled={!!state.busy || state.loading} title="Share only with your close friends list">
               <span className="story-close-dot"><Star size={15} weight="fill" /></span>
-              {state.busy === 'close_friends' ? 'Sharing…' : 'Close friends'}
+              <span className="story-share-text">{state.busy === 'close_friends' ? 'Sharing…' : 'Close friends'}</span>
             </button>
           </div>
         </div>
       </div>
-      {friendsOpen && <CloseFriendsModal isOpen onClose={() => setFriendsOpen(false)} currentUser={me} />}
     </div>,
     document.body,
   )
@@ -603,21 +778,38 @@ export function StoryViewer({ me, groups, start, onClose, onSeen, onDeleted, onA
   const [sheet, setSheet] = useState(false)
   const [typing, setTyping] = useState(false)
   const [highlight, setHighlight] = useState(false)
-  const paused = held || sheet || typing || highlight
+  const [asking, setAsking] = useState(false)
+  const [stopped, setStopped] = useState(false)
+  const paused = held || sheet || typing || highlight || asking || stopped
   const [progress, setProgress] = useState(0)
   const [muted, setMuted] = useState(false)
   const group = groups[at.group]
   const story = group?.items[at.item]
   const elapsed = useRef(0)
   const videoRef = useRef(null)
+  const frameRef = useRef(null)
+  const motionRef = useRef('none')
   useOverlayLock()
 
   const go = useCallback((target) => {
     elapsed.current = 0
     setProgress(0)
-    if (target) setAt(target)
-    else onClose()
-  }, [onClose])
+    if (!target) { onClose(); return }
+    motionRef.current = target.group === at.group ? 'step' : target.group > at.group ? 'next' : 'prev'
+    setStopped(false)
+    setAt(target)
+  }, [onClose, at])
+
+  useEffect(() => {
+    const el = frameRef.current
+    const kind = motionRef.current
+    if (!el?.animate || kind === 'none' || reducedMotion()) return
+    const shift = kind === 'next' ? '10%' : '-10%'
+    const frames = kind === 'step'
+      ? [{ opacity: 0.35 }, { opacity: 1 }]
+      : [{ opacity: 0, transform: `translateX(${shift}) scale(0.94)` }, { opacity: 1, transform: 'none' }]
+    el.animate(frames, { duration: kind === 'step' ? 200 : 320, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })
+  }, [at.group, at.item])
 
   const next = useCallback(() => {
     if (at.item + 1 < groups[at.group].items.length) go({ group: at.group, item: at.item + 1 })
@@ -667,14 +859,17 @@ export function StoryViewer({ me, groups, start, onClose, onSeen, onDeleted, onA
       frame = requestAnimationFrame(tick)
       return () => { cancelAnimationFrame(frame); video.pause() }
     }
-    const startedAt = Date.now() - elapsed.current
-    const timer = setInterval(() => {
-      elapsed.current = Date.now() - startedAt
+    const startedAt = performance.now() - elapsed.current
+    let frame = 0
+    const tick = (now) => {
+      elapsed.current = now - startedAt
       const value = Math.min(1, elapsed.current / PHOTO_MS)
       setProgress(value)
-      if (value >= 1) next()
-    }, 50)
-    return () => clearInterval(timer)
+      if (value >= 1) { next(); return }
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
   }, [story, paused, next])
 
   useEffect(() => {
@@ -682,6 +877,7 @@ export function StoryViewer({ me, groups, start, onClose, onSeen, onDeleted, onA
       if (typing) return
       if (e.key === 'Escape') { if (sheet) setSheet(false); else if (highlight) setHighlight(false); else onClose() }
       if (sheet || highlight) return
+      if (e.key === ' ') { e.preventDefault(); setStopped((value) => !value) }
       if (e.key === 'ArrowRight') next()
       if (e.key === 'ArrowLeft') prev()
     }
@@ -693,12 +889,16 @@ export function StoryViewer({ me, groups, start, onClose, onSeen, onDeleted, onA
 
   const remove = async () => {
     const what = story.parts > 1 ? `this part (${story.part} of ${story.parts})` : 'this story'
-    if (!window.confirm(`Delete ${what}?`)) return
+    setAsking(true)
+    const ok = await askConfirm({ title: `Delete ${what}?`, message: 'It will be removed for everyone who can see it.', confirmText: 'Delete' })
+    if (!ok) { setAsking(false); return }
     try {
       await api(`/stories/${story.id}`, { method: 'DELETE' })
+      setAsking(false)
       onDeleted(story.id)
     } catch (err) {
-      window.alert(err.message)
+      await showNotice(err.message, 'Could not delete')
+      setAsking(false)
     }
   }
 
@@ -708,8 +908,8 @@ export function StoryViewer({ me, groups, start, onClose, onSeen, onDeleted, onA
 
   return createPortal(
     <div className="story-overlay" role="dialog" aria-modal="true" aria-label={`${group.user.name}'s story`}>
-      <div className="story-view" onPointerDown={() => setHeld(true)} onPointerUp={() => setHeld(false)} onPointerLeave={() => setHeld(false)}>
-        <div className={`story-frame has-${story.kind}`} style={story.kind === 'text' ? { background: BACKGROUNDS[story.background] ?? BACKGROUNDS.night } : undefined}>
+      <div className={`story-view ${held ? 'is-held' : ''}`} onPointerDown={() => setHeld(true)} onPointerUp={() => setHeld(false)} onPointerLeave={() => setHeld(false)}>
+        <div ref={frameRef} className={`story-frame has-${story.kind}`} style={story.kind === 'text' ? { background: BACKGROUNDS[story.background] ?? BACKGROUNDS.night } : undefined}>
           {story.kind === 'image' && <>
             <img key={`blur-${story.id}`} className="story-media-blur" src={story.image_url} alt="" aria-hidden="true" draggable={false} />
             <img key={story.id} className="story-media" src={story.image_url} alt={label} draggable={false} />
@@ -743,6 +943,11 @@ export function StoryViewer({ me, groups, start, onClose, onSeen, onDeleted, onA
           {group.mine && <button type="button" className="story-icon" onClick={remove} onPointerDown={(e) => e.stopPropagation()} aria-label="Delete story"><Trash size={20} /></button>}
           <button type="button" className="story-icon" onClick={onClose} onPointerDown={(e) => e.stopPropagation()} aria-label="Close"><X size={22} /></button>
         </header>
+        {stopped && (
+          <button type="button" className="story-paused" onClick={() => setStopped(false)} onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}>
+            <Pause size={14} weight="fill" /> Paused · press Space or tap to play
+          </button>
+        )}
         {story.reshared_from && <p className="story-reshared"><ShareFat size={13} weight="fill" /> Reshared from {story.reshared_from}</p>}
         {story.caption && <p className="story-caption">{story.caption}</p>}
         {story.sticker && <StoryStickers key={story.id} story={story} mine={group.mine} onPause={setTyping} onResults={() => setSheet(true)} />}
@@ -770,7 +975,7 @@ export function StoryViewer({ me, groups, start, onClose, onSeen, onDeleted, onA
   )
 }
 
-export default function Stories({ me }) {
+export default function Stories({ me, suggestions = [], onFollow }) {
   const [groups, setGroups] = useState(null)
   const [viewing, setViewing] = useState(null)
   const [composing, setComposing] = useState(false)
@@ -784,6 +989,7 @@ export default function Stories({ me }) {
   const mine = groups?.find((group) => group.mine)
   const others = groups?.filter((group) => !group.mine) ?? []
   const ordered = mine ? [mine, ...others] : others
+  const suggested = groups && others.length === 0 && onFollow ? suggestions.slice(0, 10) : []
 
   // Opening /?story=<user id> (from a mention notification) jumps straight to that person's story.
   useEffect(() => {
@@ -824,8 +1030,7 @@ export default function Stories({ me }) {
   const openAt = (group) => setViewing(ordered.indexOf(group))
 
   return (
-    <section className="stories" aria-labelledby="stories-title">
-      <h2 id="stories-title" className="stories-title">Stories</h2>
+    <section className="stories" aria-label="Stories">
       <ul className="stories-row">
         <li>
           <div className="story-me">
@@ -851,8 +1056,20 @@ export default function Stories({ me }) {
             <span className="story-name">{firstName(group.user.name)}</span>
           </li>
         ))}
+        {suggested.map((person) => (
+          <li key={`suggested-${person.id}`}>
+            <div className="story-me">
+              <Link to={`/users/${person.id}`} className="story-ring story-ring-seen" aria-label={`${person.name}, suggested for you`} title={person.name}>
+                <Avatar name={person.name} src={person.avatar_url} />
+              </Link>
+              <button type="button" className="story-add" onClick={() => onFollow(person)} aria-label={`Follow ${person.name}`} title="Follow">
+                <Plus size={12} weight="bold" />
+              </button>
+            </div>
+            <span className="story-name">{firstName(person.name)}</span>
+          </li>
+        ))}
       </ul>
-      {groups && others.length === 0 && <p className="stories-empty">Stories from people you follow show up here for 24 hours.</p>}
       {notice && <p className="stories-notice" role="status">{notice}</p>}
       {composing && <StoryComposer me={me} onClose={() => setComposing(false)} onShared={shared} />}
       {viewing !== null && ordered[viewing] && (

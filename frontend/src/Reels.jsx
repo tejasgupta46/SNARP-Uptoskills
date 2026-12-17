@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
-  BookmarkSimple, CaretDown, CaretUp, ChatCircle, ChatCircleSlash, Check, DotsThree, Eye, EyeSlash, FilmReel, Heart,
-  Link as LinkIcon, MagnifyingGlass, MapPin, PaperPlaneTilt, PencilSimple, Play, Plus, SpeakerHigh, SpeakerSlash,
+  ArrowsDownUp, BookmarkSimple, CaretDown, CaretUp, ChatCircle, ChatCircleSlash, Check, DotsThree, Eye, EyeSlash, FilmReel, Flag, Heart,
+  Link as LinkIcon, MagnifyingGlass, MapPin, Pause, PaperPlaneTilt, PencilSimple, Play, Plus, SpeakerHigh, SpeakerSlash,
   Trash, UserCircle, VideoCamera, X,
 } from '@phosphor-icons/react'
 import { api } from './api'
@@ -11,6 +11,9 @@ import { Overlay } from './components/Overlay'
 import { Linkify } from './components/RichText'
 import ReelStudio, { ReelFrame } from './components/ReelStudio'
 import { timeAgo } from './format'
+import { askConfirm } from './components/confirm'
+import ReportContentDialog from './components/ReportContentDialog'
+import './Reels.css'
 
 const MODERATOR_ROLES = ['admin', 'moderator']
 const CAPTION_MAX = 2200
@@ -20,6 +23,12 @@ const TABS = [
   { key: 'saved', label: 'Saved' },
   { key: 'mine', label: 'Your reels' },
 ]
+
+const SPEEDS = [1, 1.25, 1.5, 2, 0.5]
+const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
+const readPref = (key, fallback) => {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback } catch { return fallback }
+}
 
 const reelLink = (reel) => `${window.location.origin}/reels?reel=${reel.id}`
 
@@ -72,8 +81,12 @@ function ReelComments({ reel, viewer, onCount, onClose }) {
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [replyTo, setReplyTo] = useState(null)
+  const [open, setOpen] = useState(() => new Set())
   const listRef = useRef(null)
+  const inputRef = useRef(null)
   const canModerate = MODERATOR_ROLES.includes(viewer.role)
+  const mine = (comment) => String(comment.user_id) === String(viewer.id)
 
   useEffect(() => {
     let active = true
@@ -83,31 +96,110 @@ function ReelComments({ reel, viewer, onCount, onClose }) {
     return () => { active = false }
   }, [reel.id])
 
+  const threads = useMemo(() => {
+    const list = comments ?? []
+    const ids = new Set(list.map((item) => String(item.id)))
+    const replies = new Map()
+    for (const item of list) {
+      if (item.parent_id == null || !ids.has(String(item.parent_id))) continue
+      const key = String(item.parent_id)
+      replies.set(key, [...(replies.get(key) ?? []), item])
+    }
+    return list.filter((item) => item.parent_id == null || !ids.has(String(item.parent_id)))
+      .map((item) => ({ comment: item, replies: replies.get(String(item.id)) ?? [] }))
+  }, [comments])
+
+  const startReply = (comment) => {
+    const root = comment.parent_id ?? comment.id
+    setReplyTo({ id: comment.id, root: String(root), name: comment.author_name })
+    if (!mine(comment) && !draft.trim()) setDraft(`@${comment.author_name} `)
+    requestAnimationFrame(() => inputRef.current?.focus())
+  }
+
+  const cancelReply = () => {
+    if (replyTo && draft.trim() === `@${replyTo.name}`) setDraft('')
+    setReplyTo(null)
+  }
+
   const add = async (event) => {
     event.preventDefault()
     if (!draft.trim()) return
     setBusy(true)
     setError('')
     try {
-      const comment = await api(`/reels/${reel.id}/comments`, { method: 'POST', body: { body: draft.trim() } })
+      const body = { body: draft.trim(), ...(replyTo ? { parentId: replyTo.id } : {}) }
+      const comment = await api(`/reels/${reel.id}/comments`, { method: 'POST', body })
       setComments((current) => [...(current ?? []), comment])
       setDraft('')
       onCount(1)
-      requestAnimationFrame(() => listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' }))
+      if (replyTo) {
+        const root = replyTo.root
+        setOpen((current) => new Set(current).add(root))
+        setReplyTo(null)
+        requestAnimationFrame(() => document.getElementById(`reel-comment-row-${comment.id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+      } else {
+        requestAnimationFrame(() => listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' }))
+      }
     } catch (err) { setError(err.message) } finally { setBusy(false) }
+  }
+
+  const like = async (comment) => {
+    const liked = !comment.liked_by_me
+    const patch = (values) => setComments((current) => current.map((item) => (item.id === comment.id ? { ...item, ...values } : item)))
+    patch({ liked_by_me: liked, like_count: Math.max(0, (comment.like_count ?? 0) + (liked ? 1 : -1)) })
+    try {
+      patch(await api(`/reel-comments/${comment.id}/like`, { method: 'PUT', body: { liked } }))
+    } catch (err) {
+      patch({ liked_by_me: comment.liked_by_me, like_count: comment.like_count })
+      setError(err.message)
+    }
   }
 
   const remove = async (comment) => {
     setError('')
     try {
       await api(`/reel-comments/${comment.id}`, { method: 'DELETE' })
-      setComments((current) => current.filter((item) => item.id !== comment.id))
-      onCount(-1)
+      const gone = comments.filter((item) => item.id === comment.id || String(item.parent_id) === String(comment.id))
+      setComments((current) => current.filter((item) => !gone.includes(item)))
+      if (replyTo && gone.some((item) => String(item.id) === String(replyTo.id))) setReplyTo(null)
+      onCount(-gone.length)
     } catch (err) { setError(err.message) }
   }
 
+  const toggleReplies = (id) => setOpen((current) => {
+    const next = new Set(current)
+    if (next.has(id)) next.delete(id); else next.add(id)
+    return next
+  })
+
+  const row = (comment, reply = false) => (
+    <div className={`comment-row reel-comment ${reply ? 'is-reply' : ''}`} key={comment.id} id={`reel-comment-row-${comment.id}`}>
+      <Avatar name={comment.author_name} src={comment.author_avatar_url} size="sm" />
+      <div>
+        <p className="comment-head">
+          <Link to={`/users/${comment.user_id}`} onClick={onClose}><strong>{comment.author_name}</strong></Link>
+          <time dateTime={comment.created_at}>{timeAgo(comment.created_at)}</time>
+        </p>
+        <p><Linkify text={comment.body} /></p>
+        <div className="reel-comment-actions">
+          {comment.like_count > 0 && <span>{comment.like_count === 1 ? '1 like' : `${compact.format(comment.like_count)} likes`}</span>}
+          {!(reel.comments_off && String(reel.user_id) !== String(viewer.id)) && (
+            <button type="button" onClick={() => startReply(comment)}>Reply</button>
+          )}
+          {(mine(comment) || String(reel.user_id) === String(viewer.id) || canModerate) && (
+            <button type="button" className="link-danger" onClick={() => remove(comment)}>{mine(comment) ? 'Delete' : 'Remove'}</button>
+          )}
+        </div>
+      </div>
+      <button type="button" className={`reel-comment-like ${comment.liked_by_me ? 'liked' : ''}`} onClick={() => like(comment)}
+        aria-pressed={!!comment.liked_by_me} aria-label={comment.liked_by_me ? 'Unlike comment' : 'Like comment'}>
+        <Heart size={15} weight={comment.liked_by_me ? 'fill' : 'regular'} key={comment.liked_by_me ? 'on' : 'off'} />
+      </button>
+    </div>
+  )
+
   return (
-    <Overlay className="comments-sheet" labelledBy={`reel-comments-${reel.id}`} onClose={onClose}>
+    <Overlay className="comments-sheet thread-comments-sheet" labelledBy={`reel-comments-${reel.id}`} onClose={onClose}>
       <span className="comments-grip" aria-hidden="true" />
       <header className="comments-sheet-head">
         <h2 id={`reel-comments-${reel.id}`}>Comments <span>{reel.comment_count}</span></h2>
@@ -128,33 +220,43 @@ function ReelComments({ reel, viewer, onCount, onClose }) {
         )}
         {comments === null ? (
           [0, 1, 2].map((i) => <div className="comment-row" key={i} aria-hidden="true"><span className="avatar avatar-sm skeleton" /><span className="skeleton skeleton-line" /></div>)
-        ) : comments.length === 0 ? (
+        ) : threads.length === 0 ? (
           <p className="comments-empty"><ChatCircle size={28} /> <strong>No comments yet</strong><span>Start the conversation.</span></p>
-        ) : comments.map((comment) => (
-          <div className="comment-row" key={comment.id}>
-            <Avatar name={comment.author_name} src={comment.author_avatar_url} size="sm" />
-            <div>
-              <p className="comment-head">
-                <Link to={`/users/${comment.user_id}`} onClick={onClose}><strong>{comment.author_name}</strong></Link>
-                <time dateTime={comment.created_at}>{timeAgo(comment.created_at)}</time>
-              </p>
-              <p><Linkify text={comment.body} /></p>
+        ) : threads.map(({ comment, replies }) => {
+          const key = String(comment.id)
+          const shown = open.has(key)
+          return (
+            <div className="reel-thread" key={comment.id}>
+              {row(comment)}
+              {replies.length > 0 && (
+                <button type="button" className="reel-thread-toggle" onClick={() => toggleReplies(key)} aria-expanded={shown}>
+                  {shown ? 'Hide replies' : `View ${replies.length === 1 ? '1 reply' : `${replies.length} replies`}`}
+                </button>
+              )}
+              {shown && <div className="reel-thread-replies">{replies.map((item) => row(item, true))}</div>}
             </div>
-            {(String(comment.user_id) === String(viewer.id) || String(reel.user_id) === String(viewer.id) || canModerate) && (
-              <button className="link-danger" onClick={() => remove(comment)}>{String(comment.user_id) === String(viewer.id) ? 'Delete' : 'Remove'}</button>
-            )}
-          </div>
-        ))}
+          )
+        })}
       </div>
       {error && <p className="field-error comments-sheet-error" role="alert">{error}</p>}
       {reel.comments_off && String(reel.user_id) !== String(viewer.id) ? (
         <p className="comments-off-note"><ChatCircleSlash size={16} /> Commenting is turned off.</p>
       ) : (
-      <form className="comments-sheet-form" onSubmit={add}>
-        <label className="sr-only" htmlFor={`reel-comment-${reel.id}`}>Add a comment</label>
-        <input id={`reel-comment-${reel.id}`} maxLength={2000} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Add a comment…" autoComplete="off" autoFocus />
-        <button disabled={busy || !draft.trim()}>Post</button>
-      </form>
+      <div className="reel-comment-compose">
+        {replyTo && (
+          <p className="reel-replying">
+            Replying to <strong>{replyTo.name}</strong>
+            <button type="button" onClick={cancelReply} aria-label="Cancel reply"><X size={14} /></button>
+          </p>
+        )}
+        <form className="comments-sheet-form" onSubmit={add}>
+          <label className="sr-only" htmlFor={`reel-comment-${reel.id}`}>{replyTo ? `Reply to ${replyTo.name}` : 'Add a comment'}</label>
+          <input ref={inputRef} id={`reel-comment-${reel.id}`} maxLength={2000} value={draft} onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Escape' && replyTo) { event.stopPropagation(); cancelReply() } }}
+            placeholder={replyTo ? `Reply to ${replyTo.name}…` : 'Add a comment…'} autoComplete="off" autoFocus />
+          <button disabled={busy || !draft.trim()}>{replyTo ? 'Reply' : 'Post'}</button>
+        </form>
+      </div>
       )}
     </Overlay>
   )
@@ -187,8 +289,7 @@ function ReelShare({ reel, viewer, onClose }) {
     setError('')
     try {
       const conversation = await api('/messages/conversations', { method: 'POST', body: { userId: person.id } })
-      const intro = reel.caption ? `“${reel.caption.slice(0, 80)}${reel.caption.length > 80 ? '…' : ''}”\n` : ''
-      await api(`/messages/conversations/${conversation.id}/messages`, { method: 'POST', body: { body: `Shared a reel by ${reel.author_name}\n${intro}${reelLink(reel)}` } })
+      await api(`/messages/conversations/${conversation.id}/messages`, { method: 'POST', body: { body: `Shared a reel by ${reel.author_name}\n${reelLink(reel)}` } })
       setSent((current) => new Set(current).add(person.id))
     } catch (err) { setError(err.message) } finally { setSending(null) }
   }
@@ -233,21 +334,27 @@ function ReelShare({ reel, viewer, onClose }) {
   )
 }
 
-function Reel({ reel, index, viewer, active, near, muted, onMute, onUpdate, onRemove, onComments, onShare, onEdit, onStep, total }) {
+function Reel({ reel, index, viewer, active, near, muted, onMute, onUpdate, onRemove, onComments, onShare, onEdit, onStep, total, speed, onSpeed, autoNext, controlsRef }) {
   const videoRef = useRef(null)
   const viewedRef = useRef(false)
   const barRef = useRef(null)
+  const scrubRef = useRef(null)
+  const timeRef = useRef(null)
+  const seekingRef = useRef(false)
+  const advanceRef = useRef(null)
+  const [seeking, setSeeking] = useState(false)
   const [paused, setPaused] = useState(false)
   const [started, setStarted] = useState(false)
   const [burst, setBurst] = useState(0)
   const [expanded, setExpanded] = useState(false)
   const [tagsOpen, setTagsOpen] = useState(false)
   const [menu, setMenu] = useState(false)
+  const [reporting, setReporting] = useState(false)
+  const [reported, setReported] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const lastTap = useRef(0)
   const mine = String(reel.user_id) === String(viewer.id)
-  const canRemove = mine || MODERATOR_ROLES.includes(viewer.role)
   const start = reel.trim_start ?? 0
   const end = reel.trim_end ?? reel.duration ?? null
   const natural = reel.width && reel.height ? { width: reel.width, height: reel.height } : null
@@ -263,12 +370,26 @@ function Reel({ reel, index, viewer, active, near, muted, onMute, onUpdate, onRe
     }
     if (video.currentTime < start - 0.1 || (end && video.currentTime >= end)) video.currentTime = start
     video.play().catch(() => { video.muted = true; onMute(true); video.play().catch(() => setPaused(true)) })
-    // Loop only the trimmed part and drive the progress bar.
     let frame = 0
+    let advanced = false
     const tick = () => {
       const stop = end ?? video.duration
+      const atEnd = (stop && video.currentTime >= stop - 0.06) || video.ended
+      if (atEnd && advanceRef.current && !seekingRef.current) {
+        if (!advanced) { advanced = true; video.pause(); advanceRef.current() }
+        return
+      }
       if ((stop && video.currentTime >= stop - 0.03) || video.currentTime < start - 0.25) video.currentTime = start
-      if (barRef.current && stop) barRef.current.style.transform = `scaleX(${Math.min(1, Math.max(0, (video.currentTime - start) / (stop - start)))})`
+      if (stop) {
+        const ratio = Math.min(1, Math.max(0, (video.currentTime - start) / (stop - start)))
+        if (barRef.current) barRef.current.style.transform = `scaleX(${ratio})`
+        if (scrubRef.current) {
+          scrubRef.current.style.setProperty('--at', ratio)
+          scrubRef.current.setAttribute('aria-valuenow', Math.round(video.currentTime - start))
+          scrubRef.current.setAttribute('aria-valuemax', Math.round(stop - start))
+        }
+        if (timeRef.current) timeRef.current.textContent = `${clock(video.currentTime - start)} / ${clock(stop - start)}`
+      }
       frame = requestAnimationFrame(tick)
     }
     frame = requestAnimationFrame(tick)
@@ -278,6 +399,15 @@ function Reel({ reel, index, viewer, active, near, muted, onMute, onUpdate, onRe
   useEffect(() => {
     if (videoRef.current) videoRef.current.muted = silent
   }, [silent, near])
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.playbackRate = speed
+  }, [speed, near, started])
+
+  useEffect(() => {
+    advanceRef.current = autoNext && index < total - 1 ? () => onStep(1) : null
+    if (videoRef.current) videoRef.current.loop = !advanceRef.current
+  }, [autoNext, index, total, onStep, near])
 
   useEffect(() => {
     if (!active || viewedRef.current) return undefined
@@ -322,7 +452,7 @@ function Reel({ reel, index, viewer, active, near, muted, onMute, onUpdate, onRe
 
   const remove = async () => {
     setMenu(false)
-    if (!window.confirm(mine ? 'Delete this reel? This cannot be undone.' : 'Remove this reel for everyone?')) return
+    if (!(await askConfirm({ title: 'Delete this reel?', message: 'This cannot be undone.', confirmText: 'Delete' }))) return
     try {
       await api(`/reels/${reel.id}`, { method: 'DELETE' })
       onRemove(reel.id)
@@ -334,6 +464,12 @@ function Reel({ reel, index, viewer, active, near, muted, onMute, onUpdate, onRe
     try { await navigator.clipboard.writeText(reelLink(reel)) } catch { setError('Could not copy the link') }
   }
 
+  const togglePlay = () => {
+    const video = videoRef.current
+    if (!video) return
+    if (video.paused) { video.play().catch(() => {}); setPaused(false) } else { video.pause(); setPaused(true) }
+  }
+
   const tap = (event) => {
     const now = Date.now()
     if (now - lastTap.current < 280) {
@@ -343,17 +479,58 @@ function Reel({ reel, index, viewer, active, near, muted, onMute, onUpdate, onRe
       return
     }
     lastTap.current = now
-    const video = videoRef.current
     const pointerType = event.nativeEvent?.pointerType
     setTimeout(() => {
-      if (lastTap.current !== now || !video) return
-      if (video.paused) { video.play().catch(() => {}); setPaused(false) } else { video.pause(); setPaused(true) }
+      if (lastTap.current !== now) return
+      togglePlay()
     }, pointerType === 'mouse' ? 200 : 260)
+  }
+
+  useEffect(() => {
+    if (!active) return
+    controlsRef.current = {
+      toggle: togglePlay,
+      like: () => { if (!reel.liked_by_me) setBurst((value) => value + 1); setLike(!reel.liked_by_me) },
+    }
+  })
+
+  const seekTo = (clientX) => {
+    const video = videoRef.current
+    const rect = scrubRef.current?.getBoundingClientRect()
+    const stop = end ?? video?.duration
+    if (!video || !rect || !stop) return
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
+    video.currentTime = start + ratio * (stop - start)
+  }
+
+  const scrubDown = (event) => {
+    event.stopPropagation()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    seekingRef.current = true
+    setSeeking(true)
+    seekTo(event.clientX)
+  }
+
+  const scrubMove = (event) => { if (seekingRef.current) seekTo(event.clientX) }
+
+  const scrubUp = () => {
+    seekingRef.current = false
+    setSeeking(false)
+  }
+
+  const scrubKey = (event) => {
+    const video = videoRef.current
+    if (!video || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const stop = end ?? video.duration
+    video.currentTime = Math.min(stop, Math.max(start, video.currentTime + (event.key === 'ArrowLeft' ? -3 : 3)))
   }
 
   const tags = Array.isArray(reel.tags) ? reel.tags : []
   return (
-    <article className="reel" data-index={index} aria-label={`Reel by ${reel.author_name}`} id={`reel-${reel.id}`}>
+    <article className={`reel ${active ? 'is-active' : ''}`} data-index={index} aria-label={`Reel by ${reel.author_name}`} id={`reel-${reel.id}`}>
+      {reel.thumbnail_url && <span className="reel-ambient" aria-hidden="true" style={{ backgroundImage: `url("${reel.thumbnail_url}")` }} />}
       <div className="reel-stage">
         {reel.thumbnail_url && !(near && started) && <img className="reel-cover" src={reel.thumbnail_url} alt="" loading="lazy" />}
         {near && (
@@ -373,6 +550,13 @@ function Reel({ reel, index, viewer, active, near, muted, onMute, onUpdate, onRe
         )}
         <button type="button" className="reel-tap" onPointerUp={tap} onKeyDown={(event) => { if (event.key === 'Enter') tap(event) }} aria-label={paused ? 'Play' : 'Pause'} />
         {paused && <span className="reel-paused" aria-hidden="true"><Play size={34} weight="fill" /></span>}
+        <div className="reel-controls">
+          <button type="button" className="reel-speed" onClick={() => onSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length])}
+            aria-label={`Playback speed ${speed} times. Change speed`} title="Playback speed">{speed}×</button>
+          <button type="button" className="reel-playpause" onClick={togglePlay} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play (Space)' : 'Pause (Space)'}>
+            {paused ? <Play size={16} weight="fill" /> : <Pause size={16} weight="fill" />}
+          </button>
+        </div>
         {burst > 0 && <span key={burst} className="reel-burst" aria-hidden="true"><Heart size={96} weight="fill" /></span>}
         {reel.audio_muted ? (
           <span className="reel-mute reel-no-sound" title="This reel has no sound" aria-label="This reel has no sound"><SpeakerSlash size={18} weight="fill" /></span>
@@ -410,12 +594,17 @@ function Reel({ reel, index, viewer, active, near, muted, onMute, onUpdate, onRe
           )}
           {mine && <span className="reel-views"><Eye size={13} /> {compact.format(reel.view_count ?? 0)} {reel.view_count === 1 ? 'view' : 'views'}{reel.hide_counts ? ' · counts hidden from others' : ''}</span>}
         </div>
-        <span className="reel-progress-bar" aria-hidden="true"><span ref={barRef} /></span>
+        <div ref={scrubRef} className={`reel-scrub ${seeking ? 'is-seeking' : ''}`} role="slider" tabIndex={0} aria-label="Seek" aria-valuemin={0} aria-valuemax={0} aria-valuenow={0}
+          onPointerDown={scrubDown} onPointerMove={scrubMove} onPointerUp={scrubUp} onPointerCancel={scrubUp} onKeyDown={scrubKey}>
+          <span className="reel-scrub-track"><span ref={barRef} className="reel-scrub-fill" /></span>
+          <span className="reel-scrub-thumb" aria-hidden="true" />
+          <span ref={timeRef} className="reel-scrub-time" aria-hidden="true" />
+        </div>
         {error && <p className="reel-error" role="alert" onClick={() => setError('')}>{error}</p>}
       </div>
       <aside className="reel-rail" aria-label="Reel actions">
         <button type="button" className={reel.liked_by_me ? 'liked' : ''} onClick={() => setLike(!reel.liked_by_me)} aria-pressed={!!reel.liked_by_me} aria-label={reel.liked_by_me ? 'Unlike' : 'Like'}>
-          <Heart size={27} weight={reel.liked_by_me ? 'fill' : 'regular'} /><span>{reel.like_count == null ? 'Likes' : compact.format(reel.like_count)}</span>
+          <Heart size={27} weight={reel.liked_by_me ? 'fill' : 'regular'} key={reel.liked_by_me ? 'on' : 'off'} /><span>{reel.like_count == null ? 'Likes' : compact.format(reel.like_count)}</span>
         </button>
         {(!reel.comments_off || mine) && (
           <button type="button" onClick={() => onComments(reel)} aria-haspopup="dialog" aria-label="Comments">
@@ -444,7 +633,11 @@ function Reel({ reel, index, viewer, active, near, muted, onMute, onUpdate, onRe
                 </button>
               )}
               <button type="button" role="menuitem" onClick={copyLink}><LinkIcon size={16} /> Copy link</button>
-              {canRemove && <button type="button" role="menuitem" className="danger" onClick={remove}><Trash size={16} /> {mine ? 'Delete' : 'Remove reel'}</button>}
+              <button type="button" role="menuitem" disabled={mine || reported} title={mine ? 'You cannot report your own reel' : undefined}
+                onClick={() => { setMenu(false); videoRef.current?.pause(); setPaused(true); setReporting(true) }}>
+                <Flag size={16} /> {reported ? 'Reported' : 'Report'}
+              </button>
+              {mine && <button type="button" role="menuitem" className="danger" onClick={remove}><Trash size={16} /> Delete</button>}
               <button type="button" role="menuitem" onClick={() => setMenu(false)}>Cancel</button>
             </div>
           )}
@@ -454,6 +647,7 @@ function Reel({ reel, index, viewer, active, near, muted, onMute, onUpdate, onRe
           <button type="button" onClick={() => onStep(1)} disabled={index >= total - 1} aria-label="Next reel" title="Next (↓)"><CaretDown size={18} weight="bold" /></button>
         </div>
       </aside>
+      {reporting && <ReportContentDialog contentType="reel" contentId={reel.id} onClose={() => setReporting(false)} onSent={() => setReported(true)} />}
     </article>
   )
 }
@@ -470,6 +664,10 @@ export default function Reels({ user }) {
   const [sharing, setSharing] = useState(null)
   const [editing, setEditing] = useState(null)
   const [jumpTop, setJumpTop] = useState(0)
+  const [speed, setSpeed] = useState(() => (SPEEDS.includes(readPref('reels.speed', 1)) ? readPref('reels.speed', 1) : 1))
+  const [autoNext, setAutoNext] = useState(() => readPref('reels.autoNext', false) === true)
+  const controlsRef = useRef({})
+  const tabsRef = useRef(null)
   const feedRef = useRef(null)
   const loadingMore = useRef(false)
   const key = `${tab}:${firstId ?? ''}`
@@ -539,6 +737,8 @@ export default function Reels({ user }) {
       if (event.key === 'ArrowDown' || event.key === 'j') { event.preventDefault(); step(1) }
       if (event.key === 'ArrowUp' || event.key === 'k') { event.preventDefault(); step(-1) }
       if (event.key === 'm') setMuted((value) => !value)
+      if (event.key === ' ' && !event.target.closest?.('button:not(.reel-tap), a, [role="slider"]')) { event.preventDefault(); controlsRef.current.toggle?.() }
+      if (event.key === 'l') controlsRef.current.like?.()
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -570,15 +770,31 @@ export default function Reels({ user }) {
 
   const setTab = (next) => setParams(next === 'all' ? {} : { tab: next })
 
+  useEffect(() => { localStorage.setItem('reels.speed', JSON.stringify(speed)) }, [speed])
+  useEffect(() => { localStorage.setItem('reels.autoNext', JSON.stringify(autoNext)) }, [autoNext])
+
+  useEffect(() => {
+    const nav = tabsRef.current
+    const button = nav?.querySelector('button.active')
+    if (!button) return
+    nav.style.setProperty('--pill-x', `${button.offsetLeft}px`)
+    nav.style.setProperty('--pill-w', `${button.offsetWidth}px`)
+  }, [tab])
+
   return (
     <div className="reels-page">
       <header className="reels-head">
         <h1><FilmReel size={24} weight="fill" /> Reels</h1>
-        <nav className="reels-tabs" aria-label="Reel lists">
+        <nav className="reels-tabs" aria-label="Reel lists" ref={tabsRef}>
+          <span className="reels-tabs-pill" aria-hidden="true" />
           {TABS.map((item) => (
             <button key={item.key} type="button" className={tab === item.key ? 'active' : ''} aria-pressed={tab === item.key} onClick={() => setTab(item.key)}>{item.label}</button>
           ))}
         </nav>
+        <button type="button" className={`reels-auto ${autoNext ? 'on' : ''}`} onClick={() => setAutoNext((value) => !value)} aria-pressed={autoNext}
+          title="Move to the next reel when one ends. Shortcuts: Space play or pause, L like, M mute, arrows move">
+          <ArrowsDownUp size={16} weight="bold" /> <span>Auto-scroll</span>
+        </button>
         <button type="button" className="btn btn-primary reels-new" onClick={() => setComposing(true)} aria-label="New reel"><VideoCamera size={19} weight="fill" /> <span>New reel</span></button>
       </header>
 
@@ -611,6 +827,10 @@ export default function Reels({ user }) {
             onShare={setSharing}
             onEdit={setEditing}
             onStep={step}
+            speed={speed}
+            onSpeed={setSpeed}
+            autoNext={autoNext}
+            controlsRef={controlsRef}
           />
         ))}
       </div>

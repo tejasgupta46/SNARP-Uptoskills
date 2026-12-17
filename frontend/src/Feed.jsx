@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  Image as ImageIcon, X, UserPlus, Article, Star, ArrowUp, ArrowSquareOut, LinkSimple, PencilSimpleLine,
+  Image as ImageIcon, X, UserPlus, Article, Star, ArrowUp, ArrowSquareOut, LinkSimple, PencilSimpleLine, Flag,
 } from '@phosphor-icons/react'
 import { api } from './api'
 import { Avatar } from './components/ui'
@@ -10,8 +10,10 @@ import { ExpandableText } from './components/RichText'
 import Stories from './components/Stories'
 import PdfAttachment from './components/PdfAttachment'
 import CardMenu from './components/CardMenu'
+import { ReportPaperDialog } from './components/ReportPaper'
 import { useViewTracker } from './views'
 import { ROLE_LABEL, timeAgo } from './format'
+import { useLoginGate, useGuestNudges } from './login-gate'
 
 const MAX = 5000
 const MAX_IMAGE = 5 * 1024 * 1024
@@ -36,10 +38,16 @@ function readDismissed() {
   try { return JSON.parse(localStorage.getItem(DISMISSED_KEY) || '[]').map(String) } catch { return [] }
 }
 
-function FeedPaper({ paper, viewer, onUpdate, onLogout }) {
+// A published paper in the feed. Also used by the public Explore page (with an empty viewer).
+export function FeedPaper({ paper, viewer, onUpdate, onLogout }) {
   const authors = (paper.authors ?? []).map((author) => typeof author === 'string' ? author : author.name).filter(Boolean)
   const tags = paper.tags ?? []
   const shownTags = tags.slice(0, MAX_TAGS)
+  const askToLogin = useLoginGate()
+  const [reporting, setReporting] = useState(false)
+  const [reported, setReported] = useState(false)
+  const mine = Boolean(viewer) && (String(paper.user_id) === String(viewer.id)
+    || (paper.authors ?? []).some((author) => author && typeof author === 'object' && String(author.user_id) === String(viewer.id)))
   return (
     <li className="panel post feed-paper" id={`paper-${paper.id}`}>
       <header className="feed-card-head">
@@ -54,8 +62,14 @@ function FeedPaper({ paper, viewer, onUpdate, onLogout }) {
         <CardMenu label="Paper options" items={[
           { label: 'View details', icon: ArrowSquareOut, to: `/articles/${paper.id}` },
           { label: 'Copy link', icon: LinkSimple, onClick: () => navigator.clipboard?.writeText(`${location.origin}/articles/${paper.id}`).catch(() => {}) },
+          {
+            label: reported ? 'Reported' : 'Report', icon: Flag, disabled: mine || reported,
+            title: mine ? 'You cannot report your own paper' : undefined,
+            onClick: () => (askToLogin ? askToLogin('report') : setReporting(true)),
+          },
         ]} />
       </header>
+      {reporting && <ReportPaperDialog paperId={paper.id} onClose={() => setReporting(false)} onSent={() => setReported(true)} />}
       <div className="feed-paper-box">
         {paper.domain && <span className="feed-paper-domain">{paper.domain}</span>}
         <h2 className="feed-paper-title"><Link to={`/articles/${paper.id}`}>{paper.title}</Link></h2>
@@ -69,7 +83,7 @@ function FeedPaper({ paper, viewer, onUpdate, onLogout }) {
         )}
         <PdfAttachment paperId={paper.id} filename={paper.pdf_filename} size={paper.pdf_size} title={paper.title} />
       </div>
-      <PostActions post={paper} kind="paper" viewerId={viewer.id} canModerate={['admin', 'moderator'].includes(viewer.role)} onUpdate={onUpdate} onLogout={onLogout} />
+      <PostActions post={paper} kind="paper" viewerId={viewer?.id ?? null} canModerate={Boolean(viewer && ['admin', 'moderator'].includes(viewer.role))} onUpdate={onUpdate} onLogout={onLogout} />
     </li>
   )
 }
@@ -188,7 +202,7 @@ function Composer({ me, onPosted, onError }) {
   const remaining = MAX - body.length
   return (
     <form
-      className={`composer panel ${dragging ? 'composer-dragging' : ''}`}
+      className={`composer composer-compact panel ${dragging ? 'composer-dragging' : ''}`}
       onSubmit={submit}
       onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragging(true) } }}
       onDragLeave={() => setDragging(false)}
@@ -196,21 +210,33 @@ function Composer({ me, onPosted, onError }) {
     >
       <Avatar name={me.name} src={me.avatar_url} />
       <div className="composer-main">
-        <label htmlFor="post-body" className="sr-only">Write a post</label>
-        <textarea
-          id="post-body"
-          ref={textRef}
-          rows={2}
-          maxLength={MAX}
-          placeholder={`What are you working on, ${firstName(me.name)}?`}
-          value={body}
-          onChange={(event) => setBody(event.target.value)}
-          onKeyDown={(event) => event.key === 'Enter' && (event.ctrlKey || event.metaKey) && submit()}
-          onPaste={(event) => {
-            const file = [...event.clipboardData.files].find((item) => item.type.startsWith('image/'))
-            if (file) { event.preventDefault(); attachFile(file) }
-          }}
-        />
+        <div className="composer-row">
+          <label htmlFor="post-body" className="sr-only">Write a post</label>
+          <textarea
+            id="post-body"
+            ref={textRef}
+            rows={1}
+            maxLength={MAX}
+            placeholder={`What are you working on, ${firstName(me.name)}?`}
+            value={body}
+            onChange={(event) => setBody(event.target.value)}
+            onKeyDown={(event) => event.key === 'Enter' && (event.ctrlKey || event.metaKey) && submit()}
+            onPaste={(event) => {
+              const file = [...event.clipboardData.files].find((item) => item.type.startsWith('image/'))
+              if (file) { event.preventDefault(); attachFile(file) }
+            }}
+          />
+          <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/gif,image/webp" hidden onChange={(event) => { attachFile(event.target.files[0]); event.target.value = '' }} />
+          <button type="button" className="icon-btn" onClick={() => fileRef.current.click()} title="Add a photo (you can also paste or drop one)" aria-label="Add a photo">
+            <ImageIcon size={20} />
+          </button>
+          {remaining <= 500 && (
+            <span className={`count ${remaining <= 200 ? 'count-warn' : ''}`} aria-live="polite">{remaining} left</span>
+          )}
+          <button type="submit" className="btn btn-primary btn-sm" disabled={posting || (!body.trim() && !image)}>
+            {posting ? 'Posting…' : 'Post'}
+          </button>
+        </div>
         {image && (
           <div className="composer-preview">
             <img src={image.url} alt="Selected upload preview" />
@@ -220,21 +246,6 @@ function Composer({ me, onPosted, onError }) {
           </div>
         )}
         {error && <p className="alert" role="alert">{error}</p>}
-        <div className="composer-foot">
-          <div className="composer-tools">
-            <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/gif,image/webp" hidden onChange={(event) => { attachFile(event.target.files[0]); event.target.value = '' }} />
-            <button type="button" className="tool-btn" onClick={() => fileRef.current.click()} title="Add a photo (you can also paste or drop one)">
-              <ImageIcon size={16} /> Photo
-            </button>
-          </div>
-          {remaining <= 500 && (
-            <span className={`count ${remaining <= 200 ? 'count-warn' : ''}`} aria-live="polite">{remaining} left</span>
-          )}
-          <span className="composer-hint">Ctrl + Enter to post</span>
-          <button type="submit" className="btn btn-primary btn-sm" disabled={posting || (!body.trim() && !image)}>
-            {posting ? 'Posting…' : 'Post'}
-          </button>
-        </div>
       </div>
       {dragging && <div className="composer-drop" aria-hidden="true">Drop the image to attach it</div>}
     </form>
@@ -242,12 +253,16 @@ function Composer({ me, onPosted, onError }) {
 }
 
 export default function Feed({ user, onLogout }) {
-  const [me, setMe] = useState(user)
+  const isGuest = !user
+  const askToLogin = useLoginGate()
+  const [meState, setMeState] = useState(user)
+  const me = user ? (meState && String(meState.id) === String(user.id) ? meState : user) : null
   const [items, setItems] = useState([])
   const [filter, setFilter] = useState('all')
   const [scope, setScope] = useState('everyone')
   const [suggestions, setSuggestions] = useState([])
   const [followers, setFollowers] = useState([])
+  const [showAllRequests, setShowAllRequests] = useState(false)
   const [dismissed, setDismissed] = useState(readDismissed)
   const [page, setPage] = useState(1)
   const [hasMore, setHasMore] = useState(false)
@@ -258,23 +273,27 @@ export default function Feed({ user, onLogout }) {
   const sentinelRef = useRef(null)
   const itemsRef = useRef(items)
   const logoutRef = useRef(onLogout)
+  const userIdRef = useRef(user?.id)
   useEffect(() => {
     itemsRef.current = items
     logoutRef.current = onLogout
+    userIdRef.current = user?.id
   })
 
-  const handleError = useCallback((err) => (err.status === 401 ? logoutRef.current() : setLoadError(err.message)), [])
+  const handleError = useCallback((err) => (err.status === 401 && userIdRef.current ? logoutRef.current() : setLoadError(err.message)), [])
 
   useEffect(() => {
+    if (!user?.id) return undefined
     const load = (path, apply) => api(path).then(apply).catch((err) => err.status === 401 && handleError(err))
-    load('/auth/me', setMe)
+    load('/auth/me', setMeState)
     load('/users/suggestions', setSuggestions)
     load(`/users/${user.id}/followers`, setFollowers)
-  }, [handleError, user.id])
+  }, [handleError, user?.id])
 
   useEffect(() => {
     let active = true
-    api(`/posts?page=1&scope=${scope}`)
+    const effectiveScope = user?.id ? scope : 'everyone'
+    api(`/posts?page=1&scope=${effectiveScope}`)
       .then((feed) => {
         if (!active) return
         setItems(feed.items)
@@ -285,7 +304,7 @@ export default function Feed({ user, onLogout }) {
       .catch((err) => active && handleError(err))
       .finally(() => active && setLoading(false))
     return () => { active = false }
-  }, [scope, handleError])
+  }, [scope, handleError, user?.id])
 
   useEffect(() => {
     const check = async () => {
@@ -333,6 +352,10 @@ export default function Feed({ user, onLogout }) {
   }, [hasMore, loadMore])
 
   const changeScope = (next) => {
+    if (next === 'following' && isGuest) {
+      askToLogin?.('following')
+      return
+    }
     if (next === scope) return
     setLoading(true)
     setLoadError('')
@@ -344,7 +367,7 @@ export default function Feed({ user, onLogout }) {
       await api(`/users/${person.id}/follow`, { method: 'PUT', body: { following: true } })
       setSuggestions((current) => current.filter((item) => item.id !== person.id))
       setFollowers((current) => current.map((item) => item.id === person.id ? { ...item, followed_by_me: true } : item))
-      setMe((current) => ({ ...current, following_count: (current.following_count ?? 0) + 1 }))
+      setMeState((current) => (current ? { ...current, following_count: (current.following_count ?? 0) + 1 } : current))
       if (scope === 'following') {
         const feed = await api('/posts?page=1&scope=following')
         setItems(feed.items)
@@ -356,13 +379,13 @@ export default function Feed({ user, onLogout }) {
 
   const onPosted = (post) => {
     setItems((current) => [post, ...current])
-    setMe((current) => ({ ...current, post_count: (current.post_count ?? 0) + 1 }))
+    setMeState((current) => (current ? { ...current, post_count: (current.post_count ?? 0) + 1 } : current))
   }
   const updatePost = (updated) => setItems((current) => current.map((item) => isPost(item) && String(item.id) === String(updated.id) ? { ...item, ...updated } : item))
   const updatePaper = (updated) => setItems((current) => current.map((item) => !isPost(item) && String(item.id) === String(updated.id) ? { ...item, ...updated } : item))
   const removePost = (id) => {
     setItems((current) => current.filter((item) => !(isPost(item) && String(item.id) === String(id))))
-    setMe((current) => ({ ...current, post_count: Math.max(0, (current.post_count ?? 1) - 1) }))
+    setMeState((current) => (current ? { ...current, post_count: Math.max(0, (current.post_count ?? 1) - 1) } : current))
   }
 
   const decline = (person) => {
@@ -374,14 +397,28 @@ export default function Feed({ user, onLogout }) {
   const shown = items.filter((item) => filter === 'all' || (filter === 'paper' ? !isPost(item) : isPost(item)))
   const stackRef = useRef(null)
   useViewTracker(stackRef, shown.map(itemKey).join())
+  useGuestNudges(stackRef, shown.length)
   const requests = followers.filter((person) => !person.followed_by_me && !dismissed.includes(String(person.id)))
 
   return (
     <div className="feed-layout">
       <main className="feed">
         <h1 className="sr-only">Feed</h1>
-        <Stories me={me} />
-        <Composer me={me} onPosted={onPosted} onError={handleError} />
+        {me && <Stories me={me} suggestions={suggestions} onFollow={follow} />}
+        {me ? (
+          <Composer me={me} onPosted={onPosted} onError={handleError} />
+        ) : (
+          <section className="panel guest-banner" aria-label="Guest browsing">
+            <div>
+              <h2>Explore public research and updates</h2>
+              <p>You&apos;re browsing as a guest. Read posts, papers and comments freely. Log in or sign up to like, comment, share or publish.</p>
+            </div>
+            <div className="guest-banner-actions">
+              <Link to="/login" className="btn btn-ghost btn-sm">Log in</Link>
+              <Link to="/signup" className="btn btn-primary btn-sm">Sign up</Link>
+            </div>
+          </section>
+        )}
 
         <div className="feed-bar">
           <h2>Feeds</h2>
@@ -437,7 +474,7 @@ export default function Feed({ user, onLogout }) {
           <ul className="post-stack" ref={stackRef}>
             {shown.map((item) => item.type === 'paper'
               ? <FeedPaper key={itemKey(item)} paper={item} viewer={me} onUpdate={updatePaper} onLogout={onLogout} />
-              : <PostCard key={itemKey(item)} post={item} viewerId={me.id} viewerRole={me.role} onUpdate={updatePost} onRemove={removePost} onLogout={onLogout} />)}
+              : <PostCard key={itemKey(item)} post={item} viewerId={me?.id ?? null} viewerRole={me?.role ?? null} onUpdate={updatePost} onRemove={removePost} onLogout={onLogout} />)}
           </ul>
         )}
 
@@ -451,42 +488,60 @@ export default function Feed({ user, onLogout }) {
 
       <aside className="rail">
         <PaperOfTheDay />
-        <section className="rail-sec" aria-labelledby="rail-requests">
-          <h3 id="rail-requests" className="rail-title">Requests {requests.length > 0 && <span className="rail-count">{requests.length}</span>}</h3>
-          {requests.length === 0 && <p className="rail-empty">No new requests. When someone follows you, you can accept them as a contact here.</p>}
-          {requests.slice(0, 3).map((person) => (
-            <div key={person.id} className="request">
-              <Link to={`/users/${person.id}`} tabIndex={-1} aria-hidden="true">
-                <Avatar name={person.name} src={person.avatar_url} size="lg" />
-              </Link>
-              <div>
-                <p><Link to={`/users/${person.id}`} className="request-name">{person.name}</Link> wants to add you as a contact</p>
-                <div className="request-actions">
-                  <button type="button" className="request-accept" onClick={() => follow(person)}>Accept</button>
-                  <button type="button" className="request-decline" onClick={() => decline(person)}>Decline</button>
+        {me ? (
+          <>
+            <section className="rail-sec" aria-labelledby="rail-requests">
+              <h3 id="rail-requests" className="rail-title">Requests {requests.length > 0 && <span className="rail-count">{requests.length}</span>}</h3>
+              {requests.length === 0 && <p className="rail-empty">No new requests. When someone follows you, you can accept them as a contact here.</p>}
+              {(showAllRequests ? requests : requests.slice(0, 3)).map((person) => (
+                <div key={person.id} className="request">
+                  <Link to={`/users/${person.id}`} tabIndex={-1} aria-hidden="true">
+                    <Avatar name={person.name} src={person.avatar_url} size="lg" />
+                  </Link>
+                  <div>
+                    <p><Link to={`/users/${person.id}`} className="request-name">{person.name}</Link> wants to add you as a contact</p>
+                    <div className="request-actions">
+                      <button type="button" className="request-accept" onClick={() => follow(person)}>Accept</button>
+                      <button type="button" className="request-decline" onClick={() => decline(person)}>Decline</button>
+                    </div>
+                  </div>
                 </div>
-              </div>
+              ))}
+              {requests.length > 3 && (
+                <button type="button" className="rail-more" onClick={() => setShowAllRequests((value) => !value)} aria-expanded={showAllRequests}>
+                  {showAllRequests ? 'Show less' : `See all ${requests.length} requests`}
+                </button>
+              )}
+            </section>
+
+            <section className="rail-sec" aria-labelledby="rail-suggest">
+              <h3 id="rail-suggest" className="rail-title">Suggestion for you</h3>
+              {suggestions.map((person) => <FollowRow key={person.id} person={person} onFollow={follow} />)}
+              {suggestions.length === 0 && <p className="rail-empty">No new suggestions right now.</p>}
+            </section>
+
+            <section className="rail-sec">
+              <Link to={`/users/${me.id}`} className="follower-card">
+                {followers.length > 0 && (
+                  <span className="follower-stack" aria-hidden="true">
+                    {followers.slice(0, 10).map((person) => <Avatar key={person.id} name={person.name} src={person.avatar_url} size="sm" />)}
+                  </span>
+                )}
+                <span className="follower-count"><strong>{compact.format(me.follower_count ?? followers.length)}</strong> Follower</span>
+                <span className="follower-note">{followers.length > 0 ? 'Following your research on SNARP' : 'Share a post or paper to get your first follower'}</span>
+              </Link>
+            </section>
+          </>
+        ) : (
+          <section className="rail-sec guest-rail-card" aria-labelledby="rail-join">
+            <h3 id="rail-join" className="rail-title">Join SNARP</h3>
+            <p className="rail-empty">Log in or create an account to like posts, join discussions, share updates, and follow researchers.</p>
+            <div className="guest-rail-actions">
+              <Link to="/signup" className="btn btn-primary btn-block">Create account</Link>
+              <Link to="/login" className="btn btn-ghost btn-block">Log in</Link>
             </div>
-          ))}
-        </section>
-
-        <section className="rail-sec" aria-labelledby="rail-suggest">
-          <h3 id="rail-suggest" className="rail-title">Suggestion for you</h3>
-          {suggestions.map((person) => <FollowRow key={person.id} person={person} onFollow={follow} />)}
-          {suggestions.length === 0 && <p className="rail-empty">No new suggestions right now.</p>}
-        </section>
-
-        <section className="rail-sec">
-          <Link to={`/users/${me.id}`} className="follower-card">
-            {followers.length > 0 && (
-              <span className="follower-stack" aria-hidden="true">
-                {followers.slice(0, 10).map((person) => <Avatar key={person.id} name={person.name} src={person.avatar_url} size="sm" />)}
-              </span>
-            )}
-            <span className="follower-count"><strong>{compact.format(me.follower_count ?? followers.length)}</strong> Follower</span>
-            <span className="follower-note">{followers.length > 0 ? 'Following your research on SNARP' : 'Share a post or paper to get your first follower'}</span>
-          </Link>
-        </section>
+          </section>
+        )}
       </aside>
     </div>
   )

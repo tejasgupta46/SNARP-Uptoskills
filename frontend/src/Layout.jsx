@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink, Link, Outlet, useNavigate, useLocation } from 'react-router-dom'
 import {
-  Rss, FilmReel, Books, FileText, Graph, Trophy, FolderOpen, Handshake, ChatTeardropText, ChatsCircle, Bell, GearSix, UsersThree,
-  SealCheck, ShieldCheck, SignOut, List, X, MagnifyingGlass, Plus,
+  Rss, FilmReel, Books, FileText, Graph, Trophy, FolderOpen, Handshake, ChatsCircle, GearSix, UsersThree,
+  SealCheck, ShieldCheck, SignOut, SignIn, List, X, MagnifyingGlass, Plus, Info,
 } from '@phosphor-icons/react'
 
 import { Avatar } from './components/ui'
@@ -10,6 +10,7 @@ import { ROLE_LABEL } from './format'
 import { api } from './api'
 import { SuggestBox } from './components/Discover'
 import Assistant from './components/Assistant'
+import NotificationPanel from './components/NotificationPanel'
 import { useApplyTheme } from './theme'
 import logo from './assets/logo.png'
 
@@ -17,18 +18,23 @@ import logo from './assets/logo.png'
 const MAIN_NAV = [
   { to: '/', label: 'Feed', icon: Rss, end: true },
   { to: '/reels', label: 'Reels', icon: FilmReel },
-  { to: '/articles', label: 'Papers', icon: Books, also: ['/saved', '/my-submissions'] },
+  { to: '/articles', label: 'Papers', icon: Books, also: ['/my-submissions'] },
   { to: '/docs', label: 'Docs', icon: FileText },
   { to: '/citation-network', label: 'Citation network', icon: Graph },
   { to: '/leaderboard', label: 'Leaderboard', icon: Trophy },
   { to: '/collections', label: 'Collections', icon: FolderOpen },
   { to: '/researchers', label: 'Researcher matching', icon: Handshake },
-  { to: '/chat', label: 'Paper chat', icon: ChatTeardropText },
-  { to: '/messages', label: 'Messages', icon: ChatsCircle },
+  { to: '/messages', label: 'Messages', icon: ChatsCircle, also: ['/chat'] },
   { to: '/communities', label: 'Communities', icon: UsersThree, also: ['/events', '/tools'] },
 ]
 
 const SETTINGS_NAV = { to: '/settings', label: 'Settings', icon: GearSix }
+
+const GUEST_NAV = [
+  { to: '/', label: 'Feed', icon: Rss, end: true },
+  { to: '/articles', label: 'Papers', icon: Books },
+  { to: '/welcome', label: 'About SNARP', icon: Info },
+]
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 })
 
@@ -159,19 +165,21 @@ export default function Layout({ user, onLogout }) {
   const [meTick, setMeTick] = useState(0)
   const refreshMe = useCallback(() => setMeTick((value) => value + 1), [])
   const navigate = useNavigate()
-  const { pathname } = useLocation()
+  const { pathname, search: locationSearch } = useLocation()
+  const next = encodeURIComponent(`${pathname}${locationSearch}`)
   useApplyTheme()
   const close = () => setOpen(false)
 
-  const reviewNav = ['author', 'admin', 'moderator'].includes(user.role)
+  const reviewNav = user && ['author', 'admin', 'moderator'].includes(user.role)
     ? [
         { to: '/reviews', label: 'Peer review', icon: SealCheck },
         ...(user.role === 'moderator' ? [{ to: '/moderator', label: 'Review queue', icon: ShieldCheck }] : []),
       ]
     : []
-  const navItems = [...MAIN_NAV, ...reviewNav, SETTINGS_NAV]
+  const navItems = user ? [...MAIN_NAV, ...reviewNav, SETTINGS_NAV] : GUEST_NAV
 
   useEffect(() => {
+    if (!user) return undefined
     let active = true
 
     const refresh = () => {
@@ -193,9 +201,10 @@ export default function Layout({ user, onLogout }) {
       clearInterval(interval)
       window.removeEventListener('snarp:unread-changed', refresh)
     }
-  }, [pathname])
+  }, [pathname, user])
 
   useEffect(() => {
+    if (!user) return undefined
     let active = true
     api('/auth/me').then((fresh) => { if (active) setMe(fresh) }).catch(() => {})
     return () => { active = false }
@@ -235,7 +244,14 @@ export default function Layout({ user, onLogout }) {
         </div>
 
         <div className="sidebar-scroll">
-          <SideProfile user={{ ...user, ...me }} onNavigate={close} onChanged={refreshMe} />
+          {user ? (
+            <SideProfile user={{ ...user, ...me }} onNavigate={close} onChanged={refreshMe} />
+          ) : (
+            <section className="side-profile side-guest">
+              <strong>Guest mode</strong>
+              <span className="side-place">Browse public posts &amp; papers. Sign in to interact.</span>
+            </section>
+          )}
 
           <nav className="side-nav" aria-label="Main">
             {navItems.map(({ to, label, icon: Icon, end, also }) => {
@@ -252,12 +268,18 @@ export default function Layout({ user, onLogout }) {
 
         </div>
 
-        {/* Logged-in user section */}
         <div className="sidebar-user">
-          <button type="button" className="side-signout" onClick={onLogout}>
-            <SignOut size={18} />
-            <span>Sign out</span>
-          </button>
+          {user ? (
+            <button type="button" className="side-signout" onClick={onLogout}>
+              <SignOut size={18} />
+              <span>Sign out</span>
+            </button>
+          ) : (
+            <Link to={`/login?next=${next}`} className="side-signin" onClick={close}>
+              <SignIn size={18} />
+              <span>Log in / Sign up</span>
+            </Link>
+          )}
         </div>
       </aside>
 
@@ -289,16 +311,22 @@ export default function Layout({ user, onLogout }) {
           </form>
 
           <div className="topbar-actions">
-            <NavLink to="/notifications" className="icon-btn icon-btn-lg topbar-bell" aria-label={unread.notifications ? `Notifications, ${unread.notifications} unread` : 'Notifications'} title="Notifications">
-              <Bell size={21} weight={pathname === '/notifications' ? 'fill' : 'regular'} />
-              {unread.notifications > 0 && <span className="nav-badge topbar-badge">{unread.notifications > 99 ? '99+' : unread.notifications}</span>}
-            </NavLink>
+            {user ? (
+              <>
+                <NotificationPanel userId={user.id} unread={unread.notifications ?? 0} />
 
-            {pathname !== '/submit' && (
-              <Link to="/submit" className="btn btn-primary" aria-label="Submit paper">
-                <Plus size={18} weight="bold" />
-                <span>Submit paper</span>
-              </Link>
+                {pathname !== '/submit' && (
+                  <Link to="/submit" className="btn btn-primary" aria-label="Submit paper">
+                    <Plus size={18} weight="bold" />
+                    <span>Submit paper</span>
+                  </Link>
+                )}
+              </>
+            ) : (
+              <>
+                <Link to={`/login?next=${next}`} className="btn btn-ghost topbar-guest-btn">Log in</Link>
+                <Link to={`/signup?next=${next}`} className="btn btn-primary topbar-guest-btn">Sign up</Link>
+              </>
             )}
           </div>
         </header>
@@ -309,7 +337,8 @@ export default function Layout({ user, onLogout }) {
         </div>
       </div>
 
-      <Assistant user={{ ...user, ...me }} />
+      {/* The floating help button would cover the message box on Messages, which has Paper chat built in. */}
+      {user && !pathname.startsWith('/messages') && <Assistant user={{ ...user, ...me }} />}
     </div>
   )
 }

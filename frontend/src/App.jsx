@@ -8,9 +8,10 @@ import {
   useSearchParams,
 } from 'react-router-dom'
 
-import { api, getToken, saveToken, clearToken, isAdminArea } from './api'
+import { api, hasSession, markSignedIn, markSignedOut, isAdminArea } from './api'
 import { clearTheme } from './theme'
 import Auth from './Auth'
+import { LoginGateProvider } from './components/LoginPrompt'
 import VerifyEmail from './VerifyEmail'
 import ResetPassword from './ResetPassword'
 import { safeNext } from './password'
@@ -22,7 +23,6 @@ import Leaderboard from './Leaderboard'
 import { Saved as Collections } from './Saved'
 import ResearcherMatching from './ResearcherMatching'
 import { ChatProvider } from './ChatContext'
-import ChatPage from './pages/ChatPage'
 
 import {
   Communities,
@@ -40,10 +40,10 @@ import {
   Search,
   UserProfile,
   PaperDetail,
-  SavedPapers,
 } from './pages'
 import { ReviewQueue, ReviewWorkspace, SubmissionFeedback } from './pages/review'
 import { AccessDenied, ModeratorDashboard } from './pages/admin'
+import { ConfirmHost } from './components/ConfirmDialog'
 
 const DocsHome = lazy(() => import('./docs/DocsHome'))
 const DocsEditor = lazy(() => import('./docs/DocsEditor'))
@@ -61,6 +61,8 @@ function RedirectToLogin() {
 }
 
 const Landing = lazy(() => import('./Landing'))
+const Explore = lazy(() => import('./Explore'))
+const SharedPost = lazy(() => import('./SharedPost'))
 const AdminApp = lazy(() => import('./admin/AdminApp'))
 
 export default function App() {
@@ -70,23 +72,27 @@ export default function App() {
 
 function SiteApp() {
   const [user, setUser] = useState(null)
-  const [checking, setChecking] = useState(() => !!getToken())
+  const [checking, setChecking] = useState(() => hasSession())
 
   useEffect(() => {
-    const blocked = () => { clearToken(); setUser(null) }
+    const blocked = (event) => {
+      if (event.detail) sessionStorage.setItem('snarp:blocked-message', event.detail)
+      markSignedOut()
+      setUser(null)
+    }
     window.addEventListener('snarp:account-blocked', blocked)
     return () => window.removeEventListener('snarp:account-blocked', blocked)
   }, [])
 
   useEffect(() => {
-    if (!getToken()) return
+    if (!hasSession()) return
 
     api('/auth/me')
       .then(setUser)
       .catch((err) => {
         clearTheme()
         if (err.status === 401 || err.code === 'account_blocked') {
-          clearToken()
+          markSignedOut()
         }
       })
       .finally(() => {
@@ -94,8 +100,8 @@ function SiteApp() {
       })
   }, [])
 
-  const onAuth = useCallback(({ token, user }, remember = true) => {
-    saveToken(token, remember)
+  const onAuth = useCallback(({ user }) => {
+    markSignedIn()
     setUser(user)
   }, [])
 
@@ -105,12 +111,12 @@ function SiteApp() {
     } catch {
     }
 
-    clearToken()
+    markSignedOut()
     setUser(null)
   }
 
   const accountDeleted = () => {
-    clearToken()
+    markSignedOut()
     setUser(null)
   }
 
@@ -127,77 +133,82 @@ function SiteApp() {
   return (
     <ChatProvider user={user}>
     <BrowserRouter>
+      <ConfirmHost />
       <Routes>
         <Route path="/login" element={guest('login')} />
         <Route path="/signup" element={guest('signup')} />
         <Route path="/verify-email" element={<VerifyEmail onAuth={onAuth} />} />
         <Route path="/reset-password" element={<ResetPassword />} />
+        <Route
+          path="/welcome"
+          element={
+            <Suspense fallback={null}>
+              <Landing />
+            </Suspense>
+          }
+        />
 
-        {user ? (
-          <Route element={<Layout user={user} onLogout={logout} />}>
-            <Route
-              path="/"
-              element={<Feed user={user} onLogout={logout} />}
-            />
-
-            <Route path="/reels" element={<Reels user={user} />} />
-            <Route path="/docs" element={<Suspense fallback={docsFallback}><DocsHome user={user} /></Suspense>} />
-            <Route path="/docs/:documentId" element={<Suspense fallback={docsFallback}><DocsEditor user={user} /></Suspense>} />
-            <Route path="/communities" element={<Communities />} />
-            <Route
-              path="/communities/:id"
-              element={<CommunityDetail user={user} />}
-            />
-
-            <Route path="/articles" element={<Articles />} />
-            <Route path="/articles/:id" element={<PaperDetail user={user} onLogout={logout} />} />
-            <Route path="/saved" element={<SavedPapers />} />
-            <Route path="/events" element={<Events user={user} />} />
-            <Route
-              path="/events/:id"
-              element={<EventDetail user={user} />}
-            />
-
-            <Route path="/messages" element={<Messages user={user} />} />
-            <Route path="/notifications" element={<Notifications user={user} />} />
-            <Route path="/tools" element={<Tools />} />
-            <Route path="/submit" element={<Submit user={user} onUserUpdate={setUser} />} />
-            <Route path="/moderation" element={<Navigate to="/moderator" replace />} />
-            <Route path="/moderator" element={['admin', 'moderator'].includes(user.role) ? <ModeratorDashboard /> : <AccessDenied title="Moderator dashboard" text="This area is only for moderators and the Super Admin." />} />
-            <Route path="/citation-network" element={<CitationNetwork />} />
-            <Route path="/leaderboard" element={<Leaderboard />} />
-            <Route path="/collections" element={<Collections />} />
-            <Route path="/researchers" element={<ResearcherMatching />} />
-            <Route path="/chat" element={<ChatPage />} />
-            <Route path="/my-submissions" element={<MySubmissions />} />
-            <Route path="/my-submissions/:id" element={<SubmissionFeedback user={user} />} />
-            <Route path="/reviews" element={<ReviewQueue />} />
-            <Route path="/reviews/:id" element={<ReviewWorkspace user={user} />} />
-
-            {/* Citation Network */}
-            <Route
-              path="/citation-network"
-              element={<CitationNetwork />}
-            />
-
-            <Route
-              path="/settings"
-              element={<Settings user={user} onUserUpdate={setUser} onAccountDeleted={accountDeleted} />}
-            />
-
-            <Route path="/help" element={<Help />} />
-            <Route path="/search" element={<Search user={user} onLogout={logout} />} />
-            <Route path="/users/:id" element={<UserProfile user={user} onLogout={logout} />} />
-          </Route>
-        ) : (
+        <Route element={user ? <Layout user={user} onLogout={logout} /> : <LoginGateProvider><Layout user={null} onLogout={logout} /></LoginGateProvider>}>
           <Route
             path="/"
-            element={
-              <Suspense fallback={null}>
-                <Landing />
-              </Suspense>
-            }
+            element={<Feed user={user} onLogout={logout} />}
           />
+          <Route path="/articles" element={<Articles user={user} />} />
+          <Route path="/articles/:id" element={<PaperDetail user={user} onLogout={logout} />} />
+          <Route path="/search" element={<Search user={user} onLogout={logout} />} />
+          <Route path="/users/:id" element={<UserProfile user={user} onLogout={logout} />} />
+
+          {user && (
+            <>
+              <Route path="/post/:id" element={<Suspense fallback={null}><SharedPost user={user} onLogout={logout} /></Suspense>} />
+              <Route path="/explore" element={<Navigate to="/" replace />} />
+              <Route path="/reels" element={<Reels user={user} />} />
+              <Route path="/docs" element={<Suspense fallback={docsFallback}><DocsHome user={user} /></Suspense>} />
+              <Route path="/docs/:documentId" element={<Suspense fallback={docsFallback}><DocsEditor user={user} /></Suspense>} />
+              <Route path="/communities" element={<Communities />} />
+              <Route
+                path="/communities/:id"
+                element={<CommunityDetail user={user} />}
+              />
+
+              <Route path="/saved" element={<Navigate to="/collections?type=paper" replace />} />
+              <Route path="/events" element={<Events user={user} />} />
+              <Route
+                path="/events/:id"
+                element={<EventDetail user={user} />}
+              />
+
+              <Route path="/messages" element={<Messages user={user} />} />
+              <Route path="/notifications" element={<Notifications user={user} />} />
+              <Route path="/tools" element={<Tools />} />
+              <Route path="/submit" element={<Submit user={user} onUserUpdate={setUser} />} />
+              <Route path="/moderation" element={<Navigate to="/moderator" replace />} />
+              <Route path="/moderator" element={['admin', 'moderator'].includes(user.role) ? <ModeratorDashboard /> : <AccessDenied title="Moderator dashboard" text="This area is only for moderators and the Super Admin." />} />
+              <Route path="/citation-network" element={<CitationNetwork />} />
+              <Route path="/leaderboard" element={<Leaderboard user={user} />} />
+              <Route path="/collections" element={<Collections />} />
+              <Route path="/researchers" element={<ResearcherMatching />} />
+              <Route path="/chat" element={<Navigate to="/messages?chat=ai" replace />} />
+              <Route path="/my-submissions" element={<MySubmissions />} />
+              <Route path="/my-submissions/:id" element={<SubmissionFeedback user={user} />} />
+              <Route path="/reviews" element={<ReviewQueue />} />
+              <Route path="/reviews/:id" element={<ReviewWorkspace user={user} />} />
+
+              <Route
+                path="/settings"
+                element={<Settings user={user} onUserUpdate={setUser} onAccountDeleted={accountDeleted} />}
+              />
+
+              <Route path="/help" element={<Help />} />
+            </>
+          )}
+        </Route>
+
+        {!user && (
+          <>
+            <Route path="/explore" element={<Suspense fallback={null}><Explore /></Suspense>} />
+            <Route path="/post/:id" element={<Suspense fallback={null}><SharedPost /></Suspense>} />
+          </>
         )}
 
         <Route
